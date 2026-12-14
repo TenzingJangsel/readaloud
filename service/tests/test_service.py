@@ -1,0 +1,77 @@
+"""Run: python -m pytest tests  (from the service folder).
+Set RECORDINGS_DIR to a folder of real recordings to also test on those."""
+import glob
+import os
+import subprocess
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from app.extract import SAMPLE_RATE, extract_features
+from app.main import app
+from app.scoring import score
+
+client = TestClient(app)
+
+
+def synth_reading(pauses_s, monotone=False):
+    """Fake 'speech': voiced bursts with gliding pitch, separated by silences."""
+    sr = SAMPLE_RATE
+    parts = []
+    rng = np.random.default_rng(0)
+    for i, gap in enumerate(pauses_s + [0]):
+        t = np.arange(int(sr * 1.6)) / sr
+        base = 180 if monotone else 180 * 2 ** (rng.uniform(-4, 4) / 12)
+        glide = 0 if monotone else rng.uniform(-3, 3)
+        f = base * 2 ** (glide * t / 1.6 / 12)
+        phase = 2 * np.pi * np.cumsum(f) / sr
+        burst = 0.3 * (np.sin(phase) + 0.4 * np.sin(2 * phase))
+        burst *= np.hanning(len(burst)) ** 0.2
+        parts += [burst, np.zeros(int(sr * gap))]
+    return np.concatenate(parts).astype(np.float32)
+
+
+def test_long_pauses_counted():
+    y = synth_reading([0.4, 1.5, 0.4, 2.0, 0.4])
+    f = extract_features(y, 30)
+    assert f["long_pauses"] == 2
+    assert 1.8 <= f["longest_pause"] <= 2.2
+
+
+def test_monotone_has_low_pitch_spread():
+    flat = extract_features(synth_reading([0.4] * 8, monotone=True), 40)
+    lively = extract_features(synth_reading([0.4] * 8), 40)
+    assert flat["pitch_sd_st"] < 0.5 < lively["pitch_sd_st"]
+    assert score(flat)["status"] in ("listen", "unsure")
+
+
+def test_api_passages_and_bad_input():
+    p = client.get("/passages").json()
+    assert p[0]["id"] == "mountain-path" and p[0]["word_count"] == 121
+    r = client.post("/analyze", data={"passage_id": "nope"},
+                    files={"audio": ("a.wav", b"123", "audio/wav")})
+    assert r.status_code == 400
+    r = client.post("/analyze", data={"passage_id": "mountain-path"},
+                    files={"audio": ("a.wav", b"not audio", "audio/wav")})
+    assert r.status_code == 422
+
+
+REC = os.environ.get("RECORDINGS_DIR")
+
+
+@pytest.mark.skipif(not REC, reason="set RECORDINGS_DIR to test real recordings")
+def test_real_recordings_via_api_including_webm(tmp_path):
+    files = sorted(glob.glob(os.path.join(REC, "*.mp3")))[:2]
+    for f in files:
+        # Browsers send webm/opus: convert to make sure that path works too.
+        webm = tmp_path / (os.path.basename(f) + ".webm")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", f, "-c:a", "libopus", str(webm)], check=True)
+        for path in (f, str(webm)):
+            with open(path, "rb") as fh:
+                r = client.post("/analyze", data={"passage_id": "mountain-path"},
+                                files={"audio": (os.path.basename(path), fh.read())})
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert 80 < body["features"]["wpm"] < 200
+            assert body["result"]["status"] in ("ok", "listen", "unsure")

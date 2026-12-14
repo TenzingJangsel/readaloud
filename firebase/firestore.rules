@@ -1,0 +1,40 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isTeacher() { return signedIn() && request.auth.token.role == 'teacher'; }
+
+    // Accounts are created only by scripts/create_accounts.py (admin).
+    match /users/{uid} {
+      allow read: if isTeacher() || (signedIn() && request.auth.uid == uid);
+      allow write: if false;
+    }
+
+    match /recordings/{id} {
+      // Students see only their own recordings; teachers see all.
+      allow read: if isTeacher() || (signedIn() && resource.data.uid == request.auth.uid);
+
+      // Students can only add recordings for themselves, unchecked.
+      allow create: if isTeacher() || (
+        signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.studentId == request.auth.token.studentId
+        && request.resource.data.className == request.auth.token.className
+        && request.resource.data.teacherLabel == null);
+
+      // Teachers can only change the teacher-check fields.
+      allow update: if isTeacher()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['teacherLabel', 'teacherNote', 'checkedBy', 'checkedAt']);
+
+      allow delete: if false;
+    }
+
+    // Audio bytes, one document per recording (same id as in /recordings).
+    match /audio/{id} {
+      allow read: if isTeacher() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isTeacher() || (signedIn() && request.resource.data.uid == request.auth.uid);
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,217 @@
+// Data layer: one interface, two backends.
+//   - Firebase (Auth + Firestore; audio is kept in Firestore) when CONFIG.FIREBASE is set
+//   - Demo mode (this browser only) when it is null
+import { CONFIG } from "./config.js";
+
+export function isoWeek(d = new Date()) {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day);
+  const y = t.getUTCFullYear();
+  const w = Math.ceil(((t - Date.UTC(y, 0, 1)) / 86400000 + 1) / 7);
+  return `${y}-W${String(w).padStart(2, "0")}`;
+}
+
+export function idToEmail(id) {
+  return `${id.trim().toLowerCase()}@${CONFIG.ID_EMAIL_DOMAIN}`;
+}
+
+// Firestore documents max out at 1 MiB; leave room for the other fields.
+export const MAX_AUDIO_BYTES = 950_000;
+
+export async function createStore() {
+  return CONFIG.FIREBASE ? firebaseStore(CONFIG.FIREBASE) : demoStore();
+}
+
+// ---------------------------------------------------------------------------
+// Firebase
+// ---------------------------------------------------------------------------
+async function firebaseStore(fbConfig) {
+  const v = "10.12.2";
+  const base = `https://www.gstatic.com/firebasejs/${v}`;
+  const { initializeApp } = await import(`${base}/firebase-app.js`);
+  const A = await import(`${base}/firebase-auth.js`);
+  const F = await import(`${base}/firebase-firestore.js`);
+
+  const app = initializeApp(fbConfig);
+  const auth = A.getAuth(app);
+  const db = F.getFirestore(app);
+  if (CONFIG.EMULATORS) {               // local testing with the Firebase emulators
+    A.connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
+    F.connectFirestoreEmulator(db, "127.0.0.1", 8081);
+  }
+
+  async function profile(user) {
+    if (!user) return null;
+    const { claims } = await user.getIdTokenResult(true);
+    if (!claims.role) throw new Error("This account has no role yet. Ask the admin to set it up.");
+    return { uid: user.uid, role: claims.role, studentId: claims.studentId || "",
+             className: claims.className || "", roll: claims.roll || "", name: claims.name || "" };
+  }
+
+  const recs = F.collection(db, "recordings");
+  const snapToList = (snap) => snap.docs.map((d) => {
+    const x = d.data();
+    return { id: d.id, ...x, createdAt: x.createdAt?.toMillis?.() ?? Date.now() };
+  });
+
+  return {
+    mode: "firebase",
+    onUser(cb) {
+      return A.onAuthStateChanged(auth, async (u) => {
+        try { cb(await profile(u)); } catch (e) { cb(null, e); }
+      });
+    },
+    async signIn(id, password) {
+      try {
+        const cred = await A.signInWithEmailAndPassword(auth, idToEmail(id), password);
+        return await profile(cred.user);
+      } catch (e) {
+        if (String(e.code).includes("invalid") || String(e.code).includes("wrong") || String(e.code).includes("not-found"))
+          throw new Error("That ID and password don't match.");
+        throw e;
+      }
+    },
+    signOut: () => A.signOut(auth),
+    getToken: () => auth.currentUser?.getIdToken() ?? null,
+
+    // Audio is stored in the database (free plan, no Storage bucket):
+    // audio/{id} holds the bytes, recordings/{id} holds everything else.
+    async addRecording({ blob, ext, owner, passageId, week, readNumber, analysis }) {
+      if (blob.size > MAX_AUDIO_BYTES) throw new Error("Recording is too large to save (over about 0.9 MB).");
+      const ref = F.doc(recs);
+      const bytes = F.Bytes.fromUint8Array(new Uint8Array(await blob.arrayBuffer()));
+      const batch = F.writeBatch(db);
+      batch.set(F.doc(db, "audio", ref.id), {
+        uid: owner.uid || null, className: owner.className, contentType: blob.type || `audio/${ext}`, data: bytes,
+      });
+      batch.set(ref, {
+        uid: owner.uid || null, studentId: owner.studentId, className: owner.className,
+        roll: owner.roll || "", passageId, week, readNumber, audioPath: ref.id, ext,
+        createdAt: F.serverTimestamp(), uploadedBy: auth.currentUser.uid,
+        features: analysis?.features ?? null, result: analysis?.result ?? null,
+        teacherLabel: null, teacherNote: "", checkedBy: null,
+      });
+      await batch.commit();
+      return ref.id;
+    },
+    async listMine(uid, passageId, week) {
+      const q = F.query(recs, F.where("uid", "==", uid), F.where("passageId", "==", passageId), F.where("week", "==", week));
+      return snapToList(await F.getDocs(q)).sort((a, b) => a.createdAt - b.createdAt);
+    },
+    async listClass(className, passageId, week) {
+      const q = F.query(recs, F.where("className", "==", className), F.where("passageId", "==", passageId), F.where("week", "==", week));
+      return snapToList(await F.getDocs(q)).sort((a, b) => a.createdAt - b.createdAt);
+    },
+    async listStudents(className) {
+      const q = F.query(F.collection(db, "users"), F.where("role", "==", "student"), F.where("className", "==", className));
+      return (await F.getDocs(q)).docs.map((d) => ({ uid: d.id, ...d.data() }));
+    },
+    async listClasses() {
+      const q = F.query(F.collection(db, "users"), F.where("role", "==", "student"));
+      const set = new Set((await F.getDocs(q)).docs.map((d) => d.data().className));
+      return [...set].filter(Boolean).sort();
+    },
+    async audioUrl(rec) {
+      const snap = await F.getDoc(F.doc(db, "audio", rec.audioPath));
+      if (!snap.exists()) return null;
+      const { data, contentType } = snap.data();
+      return URL.createObjectURL(new Blob([data.toUint8Array()], { type: contentType }));
+    },
+    async saveCheck(recId, label, note) {
+      await F.updateDoc(F.doc(db, "recordings", recId), {
+        teacherLabel: label, teacherNote: note, checkedBy: auth.currentUser.uid, checkedAt: F.serverTimestamp(),
+      });
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Demo mode: accounts below, data kept in this browser (localStorage + IndexedDB)
+// ---------------------------------------------------------------------------
+const DEMO_USERS = [
+  { id: "T-001", role: "teacher", name: "Demo Teacher" },
+  ...["0147", "0152", "0158", "0163", "0170", "0174"].map((n, i) => ({
+    id: `DGI-2026-${n}`, role: "student", className: "9B", roll: String(i + 1).padStart(2, "0"),
+  })),
+];
+const DEMO_PASSWORD = "demo";
+
+function demoStore() {
+  const KEY = "readaloud.demo.recordings";
+  const SESSION = "readaloud.demo.session";
+  const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
+  const write = (list) => localStorage.setItem(KEY, JSON.stringify(list));
+  const toProfile = (u) => u && ({ uid: u.id, role: u.role, studentId: u.role === "student" ? u.id : "",
+                                    className: u.className || "", roll: u.roll || "", name: u.name || "" });
+  let listener = null;
+
+  const idb = new Promise((res, rej) => {
+    const r = indexedDB.open("readaloud-demo", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("audio");
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  const blobOp = async (mode, fn) => {
+    const db = await idb;
+    return new Promise((res, rej) => {
+      const tx = db.transaction("audio", mode);
+      const req = fn(tx.objectStore("audio"));
+      tx.oncomplete = () => res(req?.result);
+      tx.onerror = () => rej(tx.error);
+    });
+  };
+
+  return {
+    mode: "demo",
+    demoUsers: DEMO_USERS.map((u) => u.id),
+    demoPassword: DEMO_PASSWORD,
+    onUser(cb) {
+      listener = cb;
+      const id = sessionStorage.getItem(SESSION);
+      cb(toProfile(DEMO_USERS.find((u) => u.id === id)));
+      return () => { listener = null; };
+    },
+    async signIn(id, password) {
+      const u = DEMO_USERS.find((x) => x.id.toLowerCase() === id.trim().toLowerCase());
+      if (!u || password !== DEMO_PASSWORD) throw new Error("That ID and password don't match.");
+      sessionStorage.setItem(SESSION, u.id);
+      const p = toProfile(u); listener?.(p); return p;
+    },
+    async signOut() { sessionStorage.removeItem(SESSION); listener?.(null); },
+    getToken: async () => null,
+
+    async addRecording({ blob, ext, owner, passageId, week, readNumber, analysis }) {
+      const id = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      await blobOp("readwrite", (s) => s.put(blob, id));
+      const list = read();
+      list.push({ id, uid: owner.uid || null, studentId: owner.studentId, className: owner.className,
+                  roll: owner.roll || "", passageId, week, readNumber, audioPath: id, ext,
+                  createdAt: Date.now(), features: analysis?.features ?? null, result: analysis?.result ?? null,
+                  teacherLabel: null, teacherNote: "", checkedBy: null });
+      write(list);
+      return id;
+    },
+    async listMine(uid, passageId, week) {
+      return read().filter((r) => r.uid === uid && r.passageId === passageId && r.week === week);
+    },
+    async listClass(className, passageId, week) {
+      return read().filter((r) => r.className === className && r.passageId === passageId && r.week === week);
+    },
+    async listStudents(className) {
+      return DEMO_USERS.filter((u) => u.role === "student" && u.className === className)
+        .map((u) => ({ uid: u.id, studentId: u.id, className: u.className, roll: u.roll }));
+    },
+    async listClasses() { return [...new Set(DEMO_USERS.filter((u) => u.className).map((u) => u.className))]; },
+    async audioUrl(rec) {
+      const blob = await blobOp("readonly", (s) => s.get(rec.audioPath));
+      return blob ? URL.createObjectURL(blob) : null;
+    },
+    async saveCheck(recId, label, note) {
+      const list = read();
+      const r = list.find((x) => x.id === recId);
+      if (r) { r.teacherLabel = label; r.teacherNote = note; r.checkedBy = "demo"; }
+      write(list);
+    },
+  };
+}

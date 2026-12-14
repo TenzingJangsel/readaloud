@@ -1,0 +1,10 @@
+{
+  "_note": "Starting values only. Recalibrate after the 30-student pilot (see training/train.py).",
+  "slow_wpm": 110,
+  "long_pauses": 4,
+  "pause_ratio": 0.25,
+  "flat_pitch_sd_st": 1.7,
+  "min_pause_ratio": 0.03,
+  "max_plausible_wpm": 220,
+  "borderline_margin": 0.05
+}

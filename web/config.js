@@ -1,0 +1,32 @@
+// ---- Settings you edit -------------------------------------------------------
+export const CONFIG = {
+  SCHOOL_NAME: "Druk Gyalpo's Institute",
+
+  // Where the Python analysis service runs (no trailing slash).
+  // Local: "http://localhost:8000". Hosted: e.g. "https://<you>-readaloud.hf.space"
+  API_URL: "http://localhost:8000",
+
+  // Paste your Firebase web config here to go live.
+  // Leave as null to run in DEMO MODE (data stays in this browser only).
+  FIREBASE: {
+    apiKey: "AIzaSyDosb-JIydFt5fFoKskemPA4BJeMZxvp7E",
+    authDomain: "dgi-readaloud.firebaseapp.com",
+    projectId: "dgi-readaloud",
+    storageBucket: "dgi-readaloud.firebasestorage.app",
+    messagingSenderId: "856424030305",
+    appId: "1:856424030305:web:f8953d75b6a477a2928a20",
+  },
+  // FIREBASE: {
+  //   apiKey: "...", authDomain: "...", projectId: "...",
+  //   storageBucket: "...", appId: "..."
+  // },
+  EMULATORS: false,           // true only when testing with the Firebase emulators
+
+  // Student/staff IDs are turned into sign-in emails like dgi-2026-0147@<this>.
+  // Must match scripts/create_accounts.py.
+  ID_EMAIL_DOMAIN: "readaloud.dgi.local",
+
+  CURRENT_PASSAGE_ID: "mountain-path",
+  READ_BREAK_MINUTES: 3,      // wait between reading 1 and reading 2
+  MAX_RECORD_SECONDS: 180,    // recording stops automatically after this
+};
