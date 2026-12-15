@@ -4,7 +4,7 @@ export const CONFIG = {
 
   // Where the Python analysis service runs (no trailing slash).
   // Local: "http://localhost:8000". Hosted: e.g. "https://<you>-readaloud.hf.space"
-  API_URL: "API_URL: "https://dgi-readaloud-api.onrender.com",",
+  API_URL: "https://dgi-readaloud-api.onrender.com",
 
   // Paste your Firebase web config here to go live.
   // Leave as null to run in DEMO MODE (data stays in this browser only).
