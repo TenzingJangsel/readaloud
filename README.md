@@ -96,24 +96,24 @@ The free service sleeps after 15 minutes without use, so the first analysis afte
 It analyses one recording at a time, so if a whole class submits together, students may wait a little longer.
 
 
-## 3. The 1–5 model
+## 3. The 1–5 model (v4 pipeline)
 
-The level (1 Needs Support, 2 Developing, 3 Average, 4 Good, 5 Fluent) comes from the v3 pipeline's
-Random Forest on four inputs: **WPM, accuracy, pause placement and pitch variance**. They are computed
-exactly as in `audio_features.py` (`service/app/features_v3.py`, checked to give identical numbers),
-except that the transcript comes from Groq Whisper instead of local `tiny.en`, which doesn't fit in the free server.
+The level (1 Needs Support, 2 Developing, 3 Average, 4 Good, 5 Fluent) comes from the v4 pipeline: an **ExtraTrees**
+model on **WPM, accuracy, pause placement and log pitch variance**, followed by v4's **rubric guard**. The guard raises
+accurate, well-paused readers to at least 4 (or 5), and the teacher panel says when it did.
 
-- Data: `training/data/fluency_dataset_5tier.csv` (38 real + 200 synthetic).
-- Retrain: `python training/train.py`, then commit `service/models/model.joblib`. Render redeploys.
+- The features are computed exactly as in v4 `audio_features.py` (`service/app/features_v3.py`, checked to give identical numbers).
+  Whisper gets the same name prompt ("Pema, Paro, grandfather, monastery, prayer flags."), set per passage in `passages.json` (`asr_prompt`).
+  The transcript comes from Groq Whisper instead of local `tiny.en`, which doesn't fit in the free server.
+- Data: `training/data/fluency_dataset_v4.csv` (38 real + 200 synthetic). Retrain with `python training/train.py`, then commit
+  `service/models/model.joblib`.
+- `train.py` compares the same 4 model types as v4, but picks the winner on **held-out real recordings**. ExtraTrees:
+  **84% exact, 100% within one tier**. v4's own script reports 95.8% because its test set includes synthetic rows,
+  which are generated from the real ones. The real labels are mostly built from the same four features plus the
+  original teacher score, so even 84% mainly shows the model re-learning that formula.
 - Teachers approve the model's level rather than set their own, so approvals don't create new training labels.
-  To improve the model, score some recordings independently (e.g. in a spreadsheet), add a `teacher_level` column
-  to a dashboard CSV export, and run `python training/train.py --teacher that_folder`.
-- On held-out **real** recordings: 84% exact tier, 100% within one tier. The real labels are mostly built from the same
-  four features plus the original teacher score, so this mainly shows the model re-learns that formula. Teacher-scored
-  recordings from the app are the way to make it measure real teacher judgement.
-
-The rules in `service/thresholds.json` no longer decide the level. They only explain why: stuck words, choppy phrasing,
-pace and expression.
+  To improve the model, score some recordings independently, add a `teacher_level` column to a dashboard CSV export,
+  and run `python training/train.py --teacher that_folder`.
 
 ## What was tested
 

@@ -87,12 +87,14 @@ def test_full_analysis_gives_tier(tmp_path, monkeypatch):
     for w in " ".join(passage["paragraphs"]).split():
         words.append({"word": w, "start": t, "end": t + 0.3}); t += 0.38
     monkeypatch.setattr(transcribe, "enabled", lambda: True)
-    monkeypatch.setattr(transcribe, "transcribe_words", lambda path: words)
+    prompts = []
+    monkeypatch.setattr(transcribe, "transcribe_words", lambda path, prompt=None: prompts.append(prompt) or words)
     wav = tmp_path / "r.wav"
     sf.write(wav, synth_reading([0.3] * 30), SAMPLE_RATE)
     out = m._analyze_path(str(wav), passage)
     mi = out["features"]["model_inputs"]
-    assert set(["wpm", "accuracy", "pause_placement", "pitch_variance"]) <= set(mi)
+    assert set(["wpm", "accuracy", "pause_placement", "pitch_variance", "log_pitch_variance"]) <= set(mi)
+    assert prompts == ["Pema, Paro, grandfather, monastery, prayer flags."]
     assert mi["accuracy"] == 100.0
     r = out["result"]
     assert r["tier"] in (1, 2, 3, 4, 5) and r["tier_name"]

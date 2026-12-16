@@ -18,16 +18,18 @@ def enabled() -> bool:
     return bool(GROQ_API_KEY)
 
 
-def transcribe_words(path: str) -> list[dict]:
-    """Returns [{'word','start','end'}]. Deliberately no prompt with the passage
-    text: that would push Whisper to 'hear' the correct words."""
+def transcribe_words(path: str, prompt: str | None = None) -> list[dict]:
+    """Returns [{'word','start','end'}]. The optional prompt lists only the passage's
+    names (as in the v4 pipeline), never the whole text: that would push Whisper to
+    'hear' the correct words even when they were misread."""
     with open(path, "rb") as fh:
         r = requests.post(
             f"{GROQ_BASE_URL}/audio/transcriptions",
             headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
             files={"file": (os.path.basename(path), fh)},
             data=[("model", GROQ_MODEL), ("language", "en"), ("temperature", "0"),
-                  ("response_format", "verbose_json"), ("timestamp_granularities[]", "word")],
+                  ("response_format", "verbose_json"), ("timestamp_granularities[]", "word")]
+                 + ([("prompt", prompt)] if prompt else []),
             timeout=60,
         )
     if r.status_code != 200:

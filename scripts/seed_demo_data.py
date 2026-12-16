@@ -88,7 +88,7 @@ def seed(db):
                 pending = wk == WEEKS - 1 and rn == 1 and i % 2 == 0     # a few still waiting for the teacher
                 probs = {str(t): round(0.7 if t == tier else 0.3 / 4, 2) for t in range(1, 6)}
                 result = {"status": "listen" if tier <= 2 else "ok", "tier": tier, "tier_name": NAMES[tier], "probs": probs,
-                          "tips": [] if tier >= 4 else ["build reading speed", "reduce mid-sentence hesitations"],
+                          "tips": [] if tier >= 4 else ["reading pace", "reducing mid-sentence hesitations"],
                           "concerns": [], "quality": [], "source": "demo"}
                 review = None if pending else {
                     "level": tier, "note": NOTES[tier], "approvedBy": "demo", "approvedAt": int(created.timestamp() * 1000) + 86400000,

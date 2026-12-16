@@ -1,10 +1,11 @@
-"""The 5-tier model's inputs, computed exactly as in v3_5tier_pipeline/audio_features.py
-(the script the model was trained with), so training and the live app match:
+"""The 5-tier model's inputs, computed exactly as in v4_improved_pipeline/audio_features.py
+(the script the model's data was made with), so training and the live app match:
 
   wpm              passage words / duration after trimming silence (top_db=25) * 60
   accuracy         % of passage words matched in the transcript (difflib)
   pause_placement  % of pauses (>= 0.25 s) that fall at punctuation
   pitch_variance   variance of voiced pitch in Hz^2 (pyin, C2..C7)
+  log_pitch_variance  log(1 + pitch_variance)   <- the model uses this one (v4)
 
 Difference from the original: the transcript comes from Groq's Whisper instead of
 local tiny.en (which doesn't fit in the free server's memory). Groq is more accurate,
@@ -22,7 +23,7 @@ import numpy as np
 TARGET_SR = 16000
 TOP_DB = 25
 PAUSE_THRESHOLD_SEC = 0.25
-MODEL_FEATURES = ["wpm", "accuracy", "pause_placement", "pitch_variance"]
+MODEL_FEATURES = ["wpm", "accuracy", "pause_placement", "log_pitch_variance"]
 
 
 def normalize_word(w: str) -> str:
@@ -52,7 +53,8 @@ def acoustic(y_16k: np.ndarray, word_count: int, keep_f0: dict | None = None) ->
     return {
         "duration": round(duration, 2),
         "wpm": round(word_count / duration * 60.0, 2),
-        "pitch_variance": round(float(np.var(voiced)) if len(voiced) else 0.0, 2),
+        "pitch_variance": round(pv := (float(np.var(voiced)) if len(voiced) else 0.0), 2),
+        "log_pitch_variance": round(float(np.log1p(pv)), 4),
     }
 
 

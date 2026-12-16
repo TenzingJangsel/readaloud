@@ -12,6 +12,7 @@ import os
 
 import joblib
 import numpy as np
+import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -72,17 +73,27 @@ def _concerns(f: dict) -> tuple[list[dict], int]:
 
 
 def tips(m: dict) -> list[str]:
-    """Short 'work on' list, same thresholds as the v3 pipeline's feedback."""
+    """'Focus on' list, same thresholds and wording as the v4 pipeline's feedback."""
     out = []
     if m.get("accuracy") is not None and m["accuracy"] < 90.0:
-        out.append("focus on word accuracy")
-    if m.get("pause_placement") is not None and m["pause_placement"] < 60.0:
-        out.append("reduce mid-sentence hesitations")
-    if m["wpm"] < 120.0:
-        out.append("build reading speed")
+        out.append("word accuracy")
+    if m.get("pause_placement") is not None and m["pause_placement"] < 80.0:
+        out.append("reducing mid-sentence hesitations")
+    if m["wpm"] < 115.0:
+        out.append("reading pace")
     if m["pitch_variance"] < 300.0:
-        out.append("add more vocal expression")
+        out.append("vocal expression")
     return out
+
+
+def rubric_guard(tier: int, m: dict) -> int:
+    """v4 rule: careful, accurate readers with clean pause placement are not
+    under-scored just because their pace is moderate (~115-135 WPM)."""
+    if m["accuracy"] >= 90.0 and m["pause_placement"] >= 90.0 and m["wpm"] >= 115.0:
+        if m["wpm"] >= 145.0 or m["pitch_variance"] >= 1500.0:
+            return max(tier, 5 if m["accuracy"] >= 95.0 and m["pause_placement"] == 100.0 else 4)
+        return max(tier, 4)
+    return tier
 
 
 def score(f: dict) -> dict:
@@ -99,13 +110,14 @@ def score(f: dict) -> dict:
         quality.append(f"Only {f['accuracy']*100:.0f}% of the passage was recognised. The student may have read a "
                        "different text, or the audio is unclear. Listen before scoring.")
 
-    tier = probs = None
+    tier = probs = model_tier = None
     if _bundle is not None and all(m.get(k) is not None for k in _bundle["features"]):
-        x = np.array([[m[k] for k in _bundle["features"]]], dtype=float)
+        x = pd.DataFrame([[m[k] for k in _bundle["features"]]], columns=_bundle["features"], dtype=float)
         model = _bundle["model"]
         p = model.predict_proba(x)[0]
         probs = {int(c): round(float(v), 2) for c, v in zip(model.classes_, p)}
-        tier = int(model.classes_[int(np.argmax(p))])
+        tier = model_tier = int(model.classes_[int(np.argmax(p))])
+        tier = rubric_guard(tier, m)     # may raise it; the model's own pick is kept as model_tier
     elif _bundle is not None:
         quality.append("Word accuracy is needed for the 1–5 level (set GROQ_API_KEY on the server).")
 
@@ -123,6 +135,7 @@ def score(f: dict) -> dict:
         "status": status,              # triage: ok | listen | unsure
         "tier": tier,                  # 1..5 suggestion for the teacher
         "tier_name": NAMES.get(tier),
+        "model_tier": model_tier,      # before the rubric guard
         "probs": probs,
         "tips": tips(m) if m.get("wpm") is not None else [],
         "concerns": concerns,

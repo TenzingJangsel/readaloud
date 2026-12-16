@@ -797,7 +797,7 @@ async function drawPanel(row) {
         <button class="btn" id="reanalyse" style="align-self:flex-start">Analyse now</button></div>` : ""}
     ${(res.quality || []).map((q) => `<p class="error">${esc(q)}</p>`).join("")}
     ${f ? `<dl>
-      ${res.tier ? `<div><dt>Tool suggests: ${esc(tierText(res.tier))}</dt><dd>${res.probs ? `Model confidence ${Math.round(Math.max(...Object.values(res.probs)) * 100)}%. ` : ""}${res.tips?.length ? `Work on: ${esc(res.tips.join(", "))}.` : "No obvious weak spots."}</dd></div>` : ""}
+      ${res.tier ? `<div><dt>Tool suggests: ${esc(tierText(res.tier))}</dt><dd>${res.model_tier && res.model_tier !== res.tier ? `Raised from ${res.model_tier}/5 by the accuracy rule (accurate, well-paused reading). ` : res.probs ? `Model confidence ${Math.round(Math.max(...Object.values(res.probs)) * 100)}%. ` : ""}${res.tips?.length ? `Focus on: ${esc(res.tips.join(", "))}.` : "No obvious weak spots."}</dd></div>` : ""}
       ${mi.pause_placement != null ? item("pp", `Pause placement: ${Math.round(mi.pause_placement)}%`, `${mi.correct_pauses} pauses at punctuation, ${mi.hesitation_pauses} hesitations.`) : ""}
       ${f.accuracy != null ? item("accuracy", `Accuracy: ${pct(f.accuracy)} (${f.words_correct}/${f.words_total} words)`,
           (c("accuracy") ? esc(c("accuracy")) + " " : "") + (f.misread?.length ? `Misread or skipped: ${misreadList(f, rec.passageId)}` : "No misread words.")) : ""}

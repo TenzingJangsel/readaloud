@@ -139,7 +139,7 @@ def _analyze_whole(path: str, passage: dict) -> dict:
         words, asr_error = None, None
         if transcribe.enabled():
             try:
-                words = transcribe.transcribe_words(path)
+                words = transcribe.transcribe_words(path, passage.get("asr_prompt"))
             except Exception as e:      # keep the acoustic result if recognition fails
                 asr_error = str(e)
         # One pitch pass (the 5-tier model's), reused for the expression measure: saves ~150 MB.
