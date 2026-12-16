@@ -45,7 +45,7 @@ async function fitAudio(blob, filename, ext) {
 // ---------------------------------------------------------------------------
 function setHeader() {
   $("#school").textContent = CONFIG.SCHOOL_NAME;
-  $("#who").textContent = me ? (me.role === "student" ? `${me.studentId} · Class ${me.className}` : `${me.name || "Teacher"}`) : "";
+  $("#who").textContent = me ? (me.role === "student" ? (me.needsSetup ? me.email : `${me.studentId} · Class ${me.className}`) : `${me.name || "Teacher"}`) : "";
   $("#signout").hidden = !me;
   const b = $("#banner");
   b.hidden = store.mode !== "demo";
@@ -55,6 +55,7 @@ function setHeader() {
 function route() {
   setHeader();
   if (!me) return renderLogin();
+  if (me.needsSetup) return renderSetup();
   if (me.role === "teacher") return renderDashboard();
   return renderStudent();
 }
@@ -72,6 +73,12 @@ function renderLogin(error = "") {
       <h1 class="title">Read-Aloud Assessment</h1>
       <p class="lead" style="font-size:17px;max-width:440px">Students record the weekly passage. Teachers see who may need help, and listen where it matters.</p>
     </div>
+    <div class="login-col">
+    <button class="btn google" id="googleBtn" type="button">
+      <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.2l7.8 6.1C12.3 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.8c4.3-4 6.9-9.9 6.9-17.2z"/><path fill="#FBBC05" d="M10.4 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.2.8-4.7l-7.8-6.1C.9 16.5 0 20.1 0 24s.9 7.5 2.6 10.8l7.8-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.8c-2.1 1.4-4.8 2.3-8.5 2.3-6.3 0-11.7-4.1-13.6-9.8l-7.8 6.1C6.6 42.6 14.6 48 24 48z"/></svg>
+      Sign in with your @${esc(CONFIG.GOOGLE_DOMAIN)} account
+    </button>
+    <p class="or"><span>or sign in with your ID</span></p>
     <form id="loginForm" novalidate>
       <fieldset class="roles">
         <legend>I am a</legend>
@@ -91,7 +98,13 @@ function renderLogin(error = "") {
       <p class="note">Forgot your password? Ask your class teacher. Recordings are seen only by English teachers.</p>
       ${demo}
     </form>
+    </div>
   </div>`;
+  $("#googleBtn").onclick = async () => {
+    $("#googleBtn").disabled = true;
+    try { me = await store.signInWithGoogle(); route(); }
+    catch (err) { renderLogin(err.message || "Could not sign in with Google."); }
+  };
   const form = $("#loginForm");
   form.role.forEach((r) => r.addEventListener("change", () => {
     $("#uidLabel").textContent = form.role.value === "teacher" ? "Staff ID" : "Student ID";
@@ -136,6 +149,33 @@ function analyseInBackground(recId) {
 }
 
 // ---------------------------------------------------------------------------
+// First Google sign-in for a student: class and roll number, asked once
+// ---------------------------------------------------------------------------
+function renderSetup(error = "") {
+  view.innerHTML = `
+  <div class="read" style="max-width:520px">
+    <span class="eyebrow">First sign-in</span>
+    <h1 class="title" style="font-size:32px">Welcome, ${esc(me.name || me.studentId)}</h1>
+    <p class="lead" style="font-size:15px">Signed in as ${esc(me.email)}. Tell us your class once so your teacher can find your readings.</p>
+    <form id="setupForm" style="display:flex;flex-direction:column;gap:18px">
+      <div class="field"><label for="sClass">Class</label><input id="sClass" required placeholder="e.g. 9B" autocomplete="off"></div>
+      <div class="field"><label for="sRoll">Roll number</label><input id="sRoll" inputmode="numeric" placeholder="e.g. 14" autocomplete="off"></div>
+      <p class="error" role="alert">${esc(error)}</p>
+      <button class="btn primary" type="submit" style="height:48px;justify-content:center">Continue</button>
+      <p class="note">If this is wrong later, ask your teacher or the admin to fix it.</p>
+    </form>
+  </div>`;
+  $("#setupForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const className = $("#sClass").value.trim().toUpperCase().replace(/\s+/g, "");
+    const digits = $("#sRoll").value.replace(/\D/g, "");
+    if (!/^[0-9]{1,2}[A-Z]{0,2}$/.test(className)) return renderSetup("Enter your class like 9B or 10A.");
+    try { me = await store.completeSetup({ className, roll: digits ? digits.padStart(2, "0") : "" }); route(); }
+    catch (err) { renderSetup(err.message); }
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Student: tabs "This week's reading" and "My results"
 // ---------------------------------------------------------------------------
 let recorderCleanup = null;
@@ -146,6 +186,7 @@ function studentShell(inner) {
     <div class="tabs" role="tablist" aria-label="Student pages">
       <button class="tab" role="tab" data-st="read" aria-selected="${studentTab === "read"}">This week's reading</button>
       <button class="tab" role="tab" data-st="results" aria-selected="${studentTab === "results"}">My results</button>
+      <button class="tab" role="tab" data-st="progress" aria-selected="${studentTab === "progress"}">My progress</button>
     </div>${inner}</div>`;
 }
 function bindStudentTabs() {
@@ -153,7 +194,8 @@ function bindStudentTabs() {
 }
 function renderStudent(flash = "") {
   recorderCleanup?.(); recorderCleanup = null;
-  return studentTab === "results" ? renderMyResults() : renderRead(flash);
+  if (studentTab === "progress") return renderMyResults("progress");
+  return studentTab === "results" ? renderMyResults("results") : renderRead(flash);
 }
 
 async function renderRead(flash = "") {
@@ -387,7 +429,7 @@ function limitPlayback(audio, rec) {
 }
 
 // ---- My results ------------------------------------------------------------
-async function renderMyResults() {
+async function renderMyResults(mode = "results") {
   view.innerHTML = studentShell(`<p class="note">Loading…</p>`); bindStudentTabs();
   let mine;
   try { [mine] = await Promise.all([store.listAllMine(me.uid), api.passages()]); }
@@ -437,16 +479,21 @@ async function renderMyResults() {
     </li>`;
   }).join("");
 
-  view.innerHTML = studentShell(`
+  const intro = `
     <div style="display:flex;flex-direction:column;gap:10px">
       <span class="eyebrow">${me.studentId} · Class ${esc(me.className)}</span>
-      <h1 class="title">My results</h1>
+      <h1 class="title">${mode === "progress" ? "My progress" : "My results"}</h1>
       <p class="lead" style="font-size:15px">${mine.length
         ? `${mine.length} reading${mine.length === 1 ? "" : "s"} recorded, ${approved.length} checked by your teacher.`
         : "You haven't recorded a reading yet."}</p>
-    </div>
-    ${progress}${tiles ? `<h2 class="section-title">Averages</h2>${tiles}` : ""}
-    ${mine.length ? `<h2 class="section-title">All my readings</h2><ul class="results">${items}</ul>` : ""}`);
+    </div>`;
+  if (mode === "progress") {
+    view.innerHTML = studentShell(`${intro}${progress}${tiles ? `<h2 class="section-title">Averages</h2>${tiles}` : ""}`);
+    bindStudentTabs();
+    return;
+  }
+  view.innerHTML = studentShell(`${intro}
+    ${mine.length ? `<ul class="results">${items}</ul>` : ""}`);
   bindStudentTabs();
   bindDeleteButtons(view, (id) => mine.find((r) => r.id === id), () => renderMyResults());
   view.querySelectorAll("[data-play]").forEach((b) => (b.onclick = async () => {
@@ -567,8 +614,19 @@ function bindAvatarFallbacks(root) {
   });
 }
 
+let teacherPage = "grading";
+function teacherNav() {
+  return `<div class="tabs page-tabs" role="tablist" aria-label="Teacher pages">
+    <button class="tab" role="tab" data-tp="grading" aria-selected="${teacherPage === "grading"}">Grading</button>
+    <button class="tab" role="tab" data-tp="analysis" aria-selected="${teacherPage === "analysis"}">Analysis</button></div>`;
+}
+function bindTeacherNav() {
+  view.querySelectorAll("[data-tp]").forEach((b) => (b.onclick = () => { teacherPage = b.dataset.tp; renderDashboard(); }));
+}
+
 async function renderDashboard() {
   recorderCleanup?.();
+  if (teacherPage === "analysis") return renderAnalysis();
   view.innerHTML = `<div class="dash"><p class="note">Loading…</p></div>`;
   let classes;
   try {
@@ -579,6 +637,7 @@ async function renderDashboard() {
   dash.className ??= classes[0] || "";
   view.innerHTML = `
   <div class="dash">
+    ${teacherNav()}
     <div class="dash-head">
       <div class="grow">
         <span class="eyebrow" id="dEyebrow"></span>
@@ -605,6 +664,7 @@ async function renderDashboard() {
       <aside class="panel" id="panel"><p class="note">Select a student to listen and check the result.</p></aside>
     </div>
   </div>`;
+  bindTeacherNav();
   $("#fClass").onchange = (e) => { dash.className = e.target.value; dash.selected = null; loadDash(); };
   $("#fPassage").onchange = (e) => { dash.passageId = e.target.value; dash.selected = null; loadDash(); };
   $("#fWeek").onchange = (e) => { dash.week = e.target.value; dash.selected = null; loadDash(); };
@@ -785,6 +845,124 @@ async function drawPanel(row) {
   } catch {
     $("#player")?.replaceWith(Object.assign(document.createElement("p"), { className: "note", textContent: "Audio not available." }));
   }
+}
+
+// ---------------------------------------------------------------------------
+// Teacher: Analysis page (whole class, all weeks; uses the assessment's levels)
+// ---------------------------------------------------------------------------
+const ana = { className: null, selected: null };
+
+async function renderAnalysis() {
+  view.innerHTML = `<div class="dash">${teacherNav()}<p class="note">Loading…</p></div>`; bindTeacherNav();
+  let classes;
+  try { [classes] = await Promise.all([store.listClasses(), api.passages()]); }
+  catch (e) { view.innerHTML = `<div class="dash">${teacherNav()}<p class="error">${esc(e.message)}</p></div>`; bindTeacherNav(); return; }
+  ana.className ??= dash.className || classes[0] || "";
+  let recs, students;
+  try { [recs, students] = await Promise.all([store.listClassHistory(ana.className), store.listStudents(ana.className)]); }
+  catch (e) { recs = []; students = []; }
+
+  const analysed = recs.filter((r) => r.analysis?.result?.tier)
+    .sort((a, b) => a.week.localeCompare(b.week) || (a.readNumber - b.readNumber) || (a.createdAt - b.createdAt));
+  const mean = (v) => { v = v.filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const one = (x) => (x == null ? "–" : (Math.round(x * 10) / 10).toString());
+  const byStudent = new Map(students.map((s) => [s.studentId, { student: s, reads: [] }]));
+  for (const r of analysed) {
+    if (!byStudent.has(r.studentId)) byStudent.set(r.studentId, { student: { studentId: r.studentId, roll: r.roll }, reads: [] });
+    byStudent.get(r.studentId).reads.push(r);
+  }
+  const rows = [...byStudent.values()].map((x) => {
+    const lv = x.reads.map((r) => r.analysis.result.tier);
+    const weeks = [...new Set(x.reads.map((r) => r.week))];
+    const wkLevel = (w) => mean(x.reads.filter((r) => r.week === w).map((r) => r.analysis.result.tier));
+    return { ...x, n: x.reads.length, latest: lv[lv.length - 1] ?? null, avg: mean(lv),
+             change: weeks.length > 1 ? wkLevel(weeks[weeks.length - 1]) - wkLevel(weeks[0]) : null,
+             last: x.reads[x.reads.length - 1]?.createdAt ?? null };
+  }).sort((a, b) => String(a.student.roll).localeCompare(String(b.student.roll)) || a.student.studentId.localeCompare(b.student.studentId));
+  const withData = rows.filter((r) => r.n);
+  const dist = [1, 2, 3, 4, 5].map((t) => withData.filter((r) => r.latest === t).length);
+  const classPts = analysed.map((r) => ({ week: r.week, level: r.analysis.result.tier,
+    pace: r.analysis.features?.wcpm ?? r.analysis.features?.wpm ?? null, accuracy: r.analysis.features?.accuracy ?? null }));
+
+  view.innerHTML = `
+  <div class="dash">
+    ${teacherNav()}
+    <div class="dash-head">
+      <div class="grow">
+        <span class="eyebrow">Class ${esc(ana.className)} · all weeks</span>
+        <h1 class="title">Class analysis</h1>
+        <p class="lead">${withData.length} of ${rows.length} students have analysed readings, ${analysed.length} reading${analysed.length === 1 ? "" : "s"} in total. Levels are the assessment's.</p>
+      </div>
+      <div class="filters"><div class="field"><label for="aClass">Class</label><select id="aClass">${classes.map((c) => `<option ${c === ana.className ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div></div>
+    </div>
+    ${withData.length ? `
+    <div class="stats">
+      <div class="stat"><span class="note">Class average level</span><strong>${one(mean(withData.map((r) => r.latest)))}/5</strong><span class="note">latest reading per student</span></div>
+      <div class="stat"><span class="note">Need support (1–2)</span><strong>${dist[0] + dist[1]}</strong><span class="note">students</span></div>
+      <div class="stat"><span class="note">Fluent or good (4–5)</span><strong>${dist[3] + dist[4]}</strong><span class="note">students</span></div>
+      <div class="stat"><span class="note">Improved since first week</span><strong>${rows.filter((r) => r.change > 0).length}</strong><span class="note">of ${rows.filter((r) => r.change != null).length} with 2+ weeks</span></div>
+    </div>
+    <div class="charts two">
+      ${levelBars(dist)}
+      ${trendChart(weeklyMeans(classPts).map((w) => ({ y: w.level, label: `${w.label} (${w.n})` })), "Class average level per week (1–5)", { lo: 1, hi: 5, step: 1 })
+        || `<figure class="chart" style="margin:0"><figcaption class="note">Class average level per week</figcaption><p class="note">Appears once there are readings from two different weeks.</p></figure>`}
+    </div>
+    <div class="cols">
+      <section>
+        <h2 class="section-title">Students</h2>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Roll</th><th>Student ID</th><th>Readings</th><th>Latest level</th><th>Average</th><th>Change since first week</th><th>Last reading</th></tr></thead>
+          <tbody>${rows.map((r) => `<tr data-sid="${esc(r.student.studentId)}" class="${ana.selected === r.student.studentId ? "sel" : ""}" tabindex="0">
+            <td style="color:var(--muted)">${esc(r.student.roll || "–")}</td><td style="font-weight:500">${esc(r.student.studentId)}</td>
+            <td>${r.n}</td>
+            <td>${r.latest ? `<span class="status ${tierClass(r.latest)}">${esc(tierText(r.latest))}</span>` : `<span class="check">No readings</span>`}</td>
+            <td>${r.avg == null ? "–" : one(r.avg)}</td>
+            <td class="${r.change < 0 ? "off" : ""}">${r.change == null ? "–" : `${r.change > 0 ? "+" : r.change < 0 ? "−" : "±"}${one(Math.abs(r.change))}`}</td>
+            <td class="check">${r.last ? fmtDate(r.last) : "–"}</td></tr>`).join("")}</tbody></table></div>
+      </section>
+      <aside class="panel" id="anaPanel"><p class="note">Select a student to see their progress.</p></aside>
+    </div>` : `<p class="empty">No analysed readings for this class yet.</p>`}
+  </div>`;
+  bindTeacherNav();
+  $("#aClass").onchange = (e) => { ana.className = e.target.value; ana.selected = null; renderAnalysis(); };
+  const show = (sid) => {
+    ana.selected = sid;
+    view.querySelectorAll("tr[data-sid]").forEach((tr) => tr.classList.toggle("sel", tr.dataset.sid === sid));
+    const r = rows.find((x) => x.student.studentId === sid);
+    $("#anaPanel").innerHTML = `<h2>${esc(sid)}</h2>` + progressSection(r.reads.map((x) => ({ week: x.week, level: x.analysis.result.tier,
+      pace: x.analysis.features?.wcpm ?? x.analysis.features?.wpm ?? null, accuracy: x.analysis.features?.accuracy ?? null })),
+      { paceTitle: "Words correct / min", empty: "No analysed readings yet." });
+  };
+  view.querySelectorAll("tr[data-sid]").forEach((tr) => {
+    tr.onclick = () => show(tr.dataset.sid);
+    tr.onkeydown = (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), show(tr.dataset.sid));
+  });
+  if (ana.selected && rows.some((r) => r.student.studentId === ana.selected)) show(ana.selected);
+}
+
+function weeklyMeans(points) {
+  const mean = (v) => { v = v.filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const weeks = [...new Set(points.map((p) => p.week))].sort();
+  return weeks.map((w) => { const it = points.filter((p) => p.week === w);
+    return { label: weekLabel(w), n: it.length, level: mean(it.map((p) => p.level)) }; });
+}
+
+// How many students are at each level (latest reading). One hue; counts labelled on the bars.
+function levelBars(counts) {
+  const W = 680, H = 200, L = 16, R = 16, T = 22, B = 40, max = Math.max(1, ...counts);
+  const bw = (W - L - R) / 5, gap = 14;
+  return `<figure class="chart" style="margin:0">
+    <figcaption class="note" style="margin-bottom:6px">Students at each level (latest reading)</figcaption>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Students per level: ${counts.map((c, i) => `${i + 1}: ${c}`).join(", ")}">
+      <line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="#DCD8CF"/>
+      ${counts.map((c, i) => {
+        const h = (c / max) * (H - T - B), x = L + i * bw + gap / 2, y = H - B - h;
+        return `<g><rect x="${x}" y="${y}" width="${bw - gap}" height="${Math.max(h, 0)}" rx="4" fill="#1E3A5F"><title>${TIER_NAMES[i + 1]}: ${c} student${c === 1 ? "" : "s"}</title></rect>
+          <text x="${x + (bw - gap) / 2}" y="${y - 6}" text-anchor="middle" font-size="13" font-weight="600" fill="#1F2430">${c}</text>
+          <text x="${x + (bw - gap) / 2}" y="${H - B + 16}" text-anchor="middle" font-size="12" fill="#5E6470">${i + 1}</text>
+          <text x="${x + (bw - gap) / 2}" y="${H - B + 31}" text-anchor="middle" font-size="11" fill="#5E6470">${TIER_NAMES[i + 1]}</text></g>`;
+      }).join("")}
+    </svg></figure>`;
 }
 
 // Teacher: a student's progress across all weeks and passages (the tool's levels, approved or not).

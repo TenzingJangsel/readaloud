@@ -2,13 +2,39 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
-    function isTeacher() { return signedIn() && request.auth.token.role == 'teacher'; }
+    // Google sign-in: only verified accounts on the school domain.
+    function email() { return request.auth.token.email.lower(); }
+    function academy() {
+      return signedIn() && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('email', '').lower().matches('^[^@]+@academy[.]bt$');
+    }
+    // Teachers: ID accounts with the teacher role, or academy Google accounts on the teacher list.
+    function isTeacher() {
+      return signedIn() && (request.auth.token.get('role', '') == 'teacher'
+        || (academy() && exists(/databases/$(database)/documents/teachers/$(email()))));
+    }
+    // A student's class/ID: from their sign-in token (ID accounts) or their users document (Google accounts).
+    function myProfile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
     function isOwner(data) { return signedIn() && data.uid == request.auth.uid; }
 
     // Accounts are created only by scripts/create_accounts.py (admin).
     match /users/{uid} {
       allow read: if isTeacher() || (signedIn() && request.auth.uid == uid);
-      allow write: if false;
+      // First Google sign-in: a student (email ending in a 4-digit year) records class and roll once.
+      allow create: if academy() && request.auth.uid == uid
+        && email().split('@')[0].matches('^.*[0-9]{4}$')
+        && request.resource.data.role == 'student'
+        && request.resource.data.studentId == email().split('@')[0]
+        && request.resource.data.email == email()
+        && request.resource.data.className is string && request.resource.data.className.matches('^[0-9]{1,2}[A-Z]{0,2}$')
+        && request.resource.data.keys().hasOnly(['role', 'studentId', 'className', 'roll', 'name', 'email', 'photoUrl']);
+      allow update, delete: if false;
+    }
+
+    // Teacher list for Google sign-in (scripts/add_teachers.py). Anyone may check their own entry.
+    match /teachers/{addr} {
+      allow get: if signedIn() && request.auth.token.get('email', '').lower() == addr;
+      allow list, write: if false;
     }
 
     // Recording metadata + the teacher's released review.
@@ -20,8 +46,8 @@ service cloud.firestore {
       // Students add only their own, unanalysed, unreviewed recordings.
       allow create: if isTeacher() || (
         isOwner(request.resource.data)
-        && request.resource.data.studentId == request.auth.token.studentId
-        && request.resource.data.className == request.auth.token.className
+        && request.resource.data.studentId == myProfile().studentId
+        && request.resource.data.className == myProfile().className
         && request.resource.data.analysisStatus == 'pending'
         && request.resource.data.review == null);
 

@@ -102,6 +102,22 @@ def _trimmed_copy(path: str, start: float | None, end: float | None) -> str | No
     return out
 
 
+GOOGLE_DOMAIN = os.environ.get("GOOGLE_DOMAIN", "academy.bt").lower()
+
+
+def _is_teacher(claims: dict) -> bool:
+    """ID accounts carry role=teacher; Google accounts must be on the teacher list."""
+    if claims.get("role") == "teacher":
+        return True
+    email = (claims.get("email") or "").lower()
+    if claims.get("email_verified") and email.endswith("@" + GOOGLE_DOMAIN) and fs.enabled():
+        try:
+            return fs.get(f"teachers/{email}") is not None
+        except Exception:
+            return False
+    return False
+
+
 def _analyze_path(path: str, passage: dict, trim: tuple | None = None) -> dict:
     trimmed = _trimmed_copy(path, *trim) if trim else None
     try:
@@ -179,7 +195,7 @@ def analyze_recording(req: RecordingRequest, authorization: str | None = Header(
     if not rec:
         raise HTTPException(404, "Recording not found.")
     uid = claims.get("user_id") or claims.get("sub")
-    if claims.get("role") != "teacher" and rec.get("uid") != uid:
+    if rec.get("uid") != uid and not _is_teacher(claims):
         raise HTTPException(403, "Not your recording.")
     passage = PASSAGE_BY_ID.get(rec.get("passageId"))
     audio = fs.get(f"audio/{rid}")
@@ -211,7 +227,7 @@ def analyze(audio: UploadFile = File(...), passage_id: str = Form(...),
             trim_start: float | None = Form(default=None), trim_end: float | None = Form(default=None),
             authorization: str | None = Header(default=None)):
     claims = _claims(authorization)
-    if claims is not None and claims.get("role") != "teacher":
+    if claims is not None and not _is_teacher(claims):
         raise HTTPException(403, "Results are released by your teacher.")
     passage = PASSAGE_BY_ID.get(passage_id)
     if not passage:

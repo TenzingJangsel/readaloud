@@ -26,6 +26,11 @@ export const CONFIG = {
   // Must match scripts/create_accounts.py.
   ID_EMAIL_DOMAIN: "readaloud.dgi.local",
 
+  // "Sign in with Google" only accepts accounts on this domain.
+  // Students: an email ending in a 4-digit year (tenzing.jangseld2023@academy.bt) is a student.
+  // Teachers: must be added by the admin with scripts/add_teachers.py.
+  GOOGLE_DOMAIN: "academy.bt",
+
   CURRENT_PASSAGE_ID: "mountain-path",
   MAX_RECORD_SECONDS: 180,    // recording stops automatically after this
 };

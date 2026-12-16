@@ -49,6 +49,11 @@ h1.title { margin: 0; font-family: var(--serif); font-weight: 600; line-height: 
 .login { max-width: 1080px; margin: 0 auto; padding: 72px 24px; display: flex; flex-wrap: wrap; gap: 48px 96px; align-items: flex-start; }
 .login-intro { flex: 1 1 380px; display: flex; flex-direction: column; gap: 20px; padding-top: 8px; }
 .login-intro h1 { font-size: 48px; }
+.login-col { flex: 1 1 340px; max-width: 400px; display: flex; flex-direction: column; gap: 18px; }
+.login-col form { max-width: none; flex: none; }
+.btn.google { height: 50px; justify-content: center; gap: 10px; font-size: 15px; font-weight: 500; }
+.or { margin: 0; display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
 .login form { flex: 1 1 340px; max-width: 400px; display: flex; flex-direction: column; gap: 22px; }
 .roles { border: 0; margin: 0; padding: 0; display: flex; gap: 24px; flex-wrap: wrap; }
 .roles legend { font-size: 14px; font-weight: 600; margin-bottom: 8px; padding: 0; }
@@ -152,3 +157,8 @@ td.off { color: var(--flag); font-weight: 600; }
 .trim-row input[type=range] { width: 100%; height: 32px; accent-color: var(--navy); }
 .trim-row label span { font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
 .rev-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+/* Page tabs (teacher) and analysis */
+.page-tabs { margin-bottom: -8px; }
+.charts.two { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+.panel h2 + .progress { margin-top: 4px; }

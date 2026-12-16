@@ -27,6 +27,11 @@ scripts/    create_accounts.py: makes student/teacher logins from a CSV
 - **Word accuracy (optional, Groq Whisper)** lines up what was said against the passage to give
   accuracy, words correct per minute, misread words and phrasing. It also tells apart *getting stuck*
   (a long pause, or one before a misread or hard word) from *choppy phrasing* (short pauses mid-phrase).
+- **Sign in with Google (@academy.bt only)**, next to the ID login. Students (email ending in a year, e.g.
+  `tenzing.jangseld2023@academy.bt`) are recognised automatically and enter their class once. Teachers must be on the
+  teacher list: `python scripts/add_teachers.py key.json name.surname@academy.bt`.
+- **Separate analysis pages**: students have a **My progress** tab; teachers have an **Analysis** page with the whole
+  class (level distribution, weekly class average, per-student progress).
 - **Student photos** for teachers while grading (`scripts/upload_photos.py`). This is off until you upload photos; without them the app shows initials.
 
 ## 1. Try it on your laptop (demo mode, about 5 minutes)
@@ -76,10 +81,13 @@ Demo logins: students `DGI-2026-0147` … `DGI-2026-0174`, teacher `T-001`, pass
    - `FIREBASE_SERVICE_ACCOUNT` = the **entire contents** of `key.json`. Open it in a text editor, copy everything and paste.
    - `GROQ_API_KEY` = your Groq key from console.groq.com (optional; turns on word accuracy). Student audio is then sent
      to Groq for transcription, so mention it in the consent form.
-7. **Photos (later, optional):** Put photos in a folder named by student ID (`DGI-2026-0147.jpg` …), then run
+7. **Google sign-in:** In Firebase → Authentication → **Sign-in method**, turn on **Google**. Under **Settings → Authorized domains**,
+   add your website's address (e.g. `dgi-readaloud.onrender.com`). Then add teachers:
+   `python scripts/add_teachers.py key.json dema.choden@academy.bt "pema.wangmo@academy.bt=Ms. Pema"`.
+8. **Photos (later, optional):** Put photos in a folder named by student ID (`DGI-2026-0147.jpg` …), then run
    `python scripts/upload_photos.py photos key.json`. Links to Google Sites images will **not** work: Google blocks
    them from showing on other websites.
-8. **Consent:** Get school and parent permission before recording students, and decide how long recordings are kept.
+9. **Consent:** Get school and parent permission before recording students, and decide how long recordings are kept.
 
 The free service sleeps after 15 minutes without use, so the first analysis after a break takes about a minute.
 It analyses one recording at a time, so if a whole class submits together, students may wait a little longer.

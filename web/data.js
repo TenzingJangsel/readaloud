@@ -12,6 +12,9 @@ export function isoWeek(d = new Date()) {
   return `${y}-W${String(w).padStart(2, "0")}`;
 }
 
+// Student Google accounts end in a 4-digit year: tenzing.jangseld2023@academy.bt
+export const STUDENT_EMAIL = /\d{4}$/;
+
 export function idToEmail(id) {
   return `${id.trim().toLowerCase()}@${CONFIG.ID_EMAIL_DOMAIN}`;
 }
@@ -44,9 +47,32 @@ async function firebaseStore(fbConfig) {
   async function profile(user) {
     if (!user) return null;
     const { claims } = await user.getIdTokenResult(true);
-    if (!claims.role) throw new Error("This account has no role yet. Ask the admin to set it up.");
-    return { uid: user.uid, role: claims.role, studentId: claims.studentId || "",
-             className: claims.className || "", roll: claims.roll || "", name: claims.name || "" };
+    if (claims.role) {   // ID + password accounts made by create_accounts.py
+      return { uid: user.uid, role: claims.role, studentId: claims.studentId || "",
+               className: claims.className || "", roll: claims.roll || "", name: claims.name || "" };
+    }
+    // Google accounts: only the school's domain.
+    const email = (user.email || "").toLowerCase();
+    const domain = CONFIG.GOOGLE_DOMAIN.toLowerCase();
+    if (!email.endsWith(`@${domain}`) || !user.emailVerified) {
+      await A.signOut(auth);
+      throw new Error(`Please use your @${domain} Google account.`);
+    }
+    const local = email.split("@")[0];
+    const teacher = await F.getDoc(F.doc(db, "teachers", email));
+    if (teacher.exists()) {
+      return { uid: user.uid, role: "teacher", name: teacher.data().name || user.displayName || local, email };
+    }
+    if (STUDENT_EMAIL.test(local)) {
+      const u = await F.getDoc(F.doc(db, "users", user.uid));
+      if (u.exists()) {
+        const d = u.data();
+        return { uid: user.uid, role: "student", studentId: d.studentId, className: d.className, roll: d.roll || "", name: d.name || "", email };
+      }
+      return { uid: user.uid, role: "student", needsSetup: true, studentId: local, name: user.displayName || "", email };
+    }
+    await A.signOut(auth);
+    throw new Error("This academy account isn't on the teacher list yet. Ask the admin to add it.");
   }
 
   const recs = F.collection(db, "recordings");
@@ -74,6 +100,29 @@ async function firebaseStore(fbConfig) {
       }
     },
     signOut: () => A.signOut(auth),
+    async signInWithGoogle() {
+      const provider = new A.GoogleAuthProvider();
+      provider.setCustomParameters({ hd: CONFIG.GOOGLE_DOMAIN, prompt: "select_account" });
+      try {
+        const cred = await A.signInWithPopup(auth, provider);
+        return await profile(cred.user);
+      } catch (e) {
+        if (e.code === "auth/popup-closed-by-user" || e.code === "auth/cancelled-popup-request") throw new Error("Sign-in was cancelled.");
+        if (e.code === "auth/popup-blocked") throw new Error("Your browser blocked the sign-in window. Allow pop-ups for this site and try again.");
+        if (e.code === "auth/unauthorized-domain") throw new Error("This website isn't allowed for Google sign-in yet (admin: add it under Firebase → Authentication → Settings → Authorized domains).");
+        if (e.code === "auth/operation-not-allowed") throw new Error("Google sign-in isn't turned on yet (admin: Firebase → Authentication → Sign-in method → Google).");
+        throw e;
+      }
+    },
+    // First Google sign-in for a student: save class and roll once.
+    async completeSetup({ className, roll }) {
+      const user = auth.currentUser;
+      const email = user.email.toLowerCase();
+      await F.setDoc(F.doc(db, "users", user.uid), {
+        role: "student", studentId: email.split("@")[0], className, roll, name: user.displayName || "", email, photoUrl: "",
+      });
+      return profile(user);
+    },
     getToken: () => auth.currentUser?.getIdToken() ?? null,
 
     // Audio is stored in the database (free plan, no Storage bucket):
@@ -150,6 +199,13 @@ async function firebaseStore(fbConfig) {
       const batch = F.writeBatch(db);
       for (const col of ["analysis", "audio", "recordings"]) batch.delete(F.doc(db, col, rec.id));
       await batch.commit();
+    },
+    // Teachers: a whole class across all weeks and passages, with the tool's analysis.
+    async listClassHistory(className) {
+      const w = F.where("className", "==", className);
+      const [rs, an] = await Promise.all([F.getDocs(F.query(recs, w)), F.getDocs(F.query(F.collection(db, "analysis"), w))]);
+      const byId = new Map(an.docs.map((d) => [d.id, d.data()]));
+      return snapToList(rs).map((r) => ({ ...r, analysis: byId.get(r.id) || null }));
     },
     // Teachers: one student's recordings across all weeks and passages, with the tool's analysis.
     async listStudentHistory(studentId) {
@@ -235,6 +291,7 @@ function demoStore() {
       const p = toProfile(u); listener?.(p); return p;
     },
     async signOut() { sessionStorage.removeItem(SESSION); listener?.(null); },
+    async signInWithGoogle() { throw new Error("Google sign-in works once Firebase is connected (demo mode uses IDs)."); },
     getToken: async () => null,
 
     async addRecording({ blob, ext, owner, passageId, week, readNumber, trimStart = null, trimEnd = null, retakes = 0 }) {
@@ -282,6 +339,7 @@ function demoStore() {
       write(read().filter((r) => r.id !== rec.id));
       await blobOp("readwrite", (s) => s.delete(rec.id));
     },
+    async listClassHistory(className) { return read().filter((r) => r.className === className); },
     async listStudentHistory(studentId) {
       return read().filter((r) => r.studentId === studentId).sort((a, b) => a.createdAt - b.createdAt);
     },
