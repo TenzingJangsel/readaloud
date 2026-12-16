@@ -1,9 +1,9 @@
 """Turns features into a result a teacher can use.
 
-Until real teacher labels exist, results come from simple, explainable rules
-(thresholds.json). After the pilot, training/train.py writes models/model.joblib
-(a model that predicts Poor / Intermediate / Good from the same features); the
-service then uses it for the level guess, while the rules still explain *why*.
+The level (1 = Needs Support ... 5 = Fluent) comes from the 5-tier model in
+models/model.joblib (trained by training/train.py on the v3 pipeline's data).
+The rules in thresholds.json don't decide the level; they explain *why*, with
+concrete things to work on.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ ROOT = os.path.dirname(HERE)
 THRESHOLDS = json.load(open(os.path.join(ROOT, "thresholds.json")))
 MODEL_PATH = os.path.join(ROOT, "models", "model.joblib")
 _bundle = joblib.load(MODEL_PATH) if os.path.exists(MODEL_PATH) else None
-LEVELS = ["poor", "intermediate", "good"]
+NAMES = {1: "Needs Support", 2: "Developing", 3: "Average", 4: "Good", 5: "Fluent"}
 
 
 def _concerns(f: dict) -> tuple[list[dict], int]:
@@ -71,8 +71,23 @@ def _concerns(f: dict) -> tuple[list[dict], int]:
     return concerns, borderline
 
 
+def tips(m: dict) -> list[str]:
+    """Short 'work on' list, same thresholds as the v3 pipeline's feedback."""
+    out = []
+    if m.get("accuracy") is not None and m["accuracy"] < 90.0:
+        out.append("focus on word accuracy")
+    if m.get("pause_placement") is not None and m["pause_placement"] < 60.0:
+        out.append("reduce mid-sentence hesitations")
+    if m["wpm"] < 120.0:
+        out.append("build reading speed")
+    if m["pitch_variance"] < 300.0:
+        out.append("add more vocal expression")
+    return out
+
+
 def score(f: dict) -> dict:
     concerns, borderline = _concerns(f)
+    m = f.get("model_inputs") or {}
     quality = []
     if f["pause_ratio"] < THRESHOLDS["min_pause_ratio"]:
         quality.append("Almost no silence was found, so background noise may be hiding pauses.")
@@ -80,26 +95,24 @@ def score(f: dict) -> dict:
         quality.append("The recording is much shorter than the passage. The student may have stopped early or skipped lines.")
     if f["voiced_frames"] < 200:
         quality.append("Very little voice was detected. The recording may be too quiet.")
+    if f.get("accuracy") is not None and f["accuracy"] < 0.5:
+        quality.append(f"Only {f['accuracy']*100:.0f}% of the passage was recognised. The student may have read a "
+                       "different text, or the audio is unclear. Listen before scoring.")
 
-    probs = None
-    if _bundle is not None and all(f.get(k) is not None for k in _bundle["features"]):
-        x = np.array([[f[k] for k in _bundle["features"]]], dtype=float)
-        p = _bundle["model"].predict_proba(x)[0]
-        probs = {lvl: round(float(p[list(_bundle["model"].classes_).index(lvl)]), 2)
-                 for lvl in LEVELS if lvl in _bundle["model"].classes_}
-        level = max(probs, key=probs.get)
-        confident = probs[level] >= 0.55
-        source = "model"
-    else:
-        # Starting rules: none -> good, one -> intermediate, two or more -> poor.
-        n = len(concerns)
-        level = "good" if n == 0 else "intermediate" if n == 1 else "poor"
-        confident = borderline == 0 or n >= 2
-        source = "rules"
+    tier = probs = None
+    if _bundle is not None and all(m.get(k) is not None for k in _bundle["features"]):
+        x = np.array([[m[k] for k in _bundle["features"]]], dtype=float)
+        model = _bundle["model"]
+        p = model.predict_proba(x)[0]
+        probs = {int(c): round(float(v), 2) for c, v in zip(model.classes_, p)}
+        tier = int(model.classes_[int(np.argmax(p))])
+    elif _bundle is not None:
+        quality.append("Word accuracy is needed for the 1–5 level (set GROQ_API_KEY on the server).")
 
-    if quality:
+    confident = probs is not None and max(probs.values()) >= 0.5
+    if quality or tier is None:
         status = "unsure"
-    elif level == "poor" or (level == "intermediate" and source == "rules" and concerns):
+    elif tier <= 2:
         status = "listen"
     elif not confident:
         status = "unsure"
@@ -107,10 +120,12 @@ def score(f: dict) -> dict:
         status = "ok"
 
     return {
-        "status": status,            # triage: ok | listen | unsure
-        "level_guess": level,        # poor | intermediate | good (a suggestion for the teacher)
+        "status": status,              # triage: ok | listen | unsure
+        "tier": tier,                  # 1..5 suggestion for the teacher
+        "tier_name": NAMES.get(tier),
         "probs": probs,
+        "tips": tips(m) if m.get("wpm") is not None else [],
         "concerns": concerns,
         "quality": quality,
-        "source": source,
+        "source": "model" if tier is not None else "none",
     }

@@ -17,7 +17,7 @@ scripts/    create_accounts.py: makes student/teacher logins from a CSV
 
 - **Results stay hidden until a teacher releases them.** The analysis server saves results in a
   teacher-only `analysis` collection. Students see "Pending" until a teacher picks
-  Good / Intermediate / Poor, writes a comment and clicks **Approve and release**.
+  a level from 1 to 5, writes a comment and clicks **Approve and release**.
 - **Students get a "My results" tab** with their level, the teacher's comment, averages, a trend
   chart over time, and playback of their own recordings.
 - **Word accuracy (optional, Groq Whisper)** lines up what was said against the passage to give
@@ -81,18 +81,23 @@ The free service sleeps after 15 minutes without use, so the first analysis afte
 It analyses one recording at a time, so if a whole class submits together, students may wait a little longer.
 
 
-## 3. The pilot: from rules to a trained model
+## 3. The 1–5 model
 
-Until teachers have checked enough recordings, results come from simple starting rules in
-`service/thresholds.json`. On your first 9 recordings they agreed with the teachers 5 times out of 9.
+The level (1 Needs Support, 2 Developing, 3 Average, 4 Good, 5 Fluent) comes from the v3 pipeline's
+Random Forest on four inputs: **WPM, accuracy, pause placement and pitch variance**. They are computed
+exactly as in `audio_features.py` (`service/app/features_v3.py`, checked to give identical numbers),
+except that the transcript comes from Groq Whisper instead of local `tiny.en`, which doesn't fit in the free server.
 
-1. Students record. Teachers listen, choose Good / Intermediate / Poor, and release.
-2. Click **Download CSV** for each class and put the files in one folder.
-3. Run `python training/train.py that_folder`. It needs at least 3 checked recordings at each level, and shows how often the rules and the model agree with teachers, using leave-one-student-out testing.
-4. If the model does better, it is saved to `service/models/model.joblib`. Redeploy the service to use it. If it does worse, it is not saved.
+- Data: `training/data/fluency_dataset_5tier.csv` (38 real + 200 synthetic).
+- Retrain: `python training/train.py`, then commit `service/models/model.joblib`. Render redeploys.
+- Add teacher scores later: download CSVs from the dashboard (teachers' 1–5 levels) and run
+  `python training/train.py --teacher that_folder`.
+- On held-out **real** recordings: 84% exact tier, 100% within one tier. The real labels are mostly built from the same
+  four features plus the original teacher score, so this mainly shows the model re-learns that formula. Teacher-scored
+  recordings from the app are the way to make it measure real teacher judgement.
 
-Tip: ask two teachers to check the same recordings and compare their answers. If they often disagree,
-the model can't do better than that.
+The rules in `service/thresholds.json` no longer decide the level. They only explain why: stuck words, choppy phrasing,
+pace and expression.
 
 ## What was tested
 
@@ -105,7 +110,7 @@ the model can't do better than that.
   - Photo upload works, and a broken photo link falls back to initials.
   - The page fits a phone screen.
 - **Demo mode:** The full record → approve → results flow.
-- **Training script:** 3-level training and model loading, tested on made-up data (mechanics only).
+- **5-tier model:** Feature code checked to give identical numbers to v3 `audio_features.py`; full record → tier → release → student view flow tested against the emulators.
 - **Not tested here:** Your real Firebase project, real Groq (only a stand-in with the same response format), and the Docker build.
 
 ## Known limits

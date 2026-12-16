@@ -75,3 +75,26 @@ def test_real_recordings_via_api_including_webm(tmp_path):
             body = r.json()
             assert 80 < body["features"]["wpm"] < 200
             assert body["result"]["status"] in ("ok", "listen", "unsure")
+
+
+def test_full_analysis_gives_tier(tmp_path, monkeypatch):
+    """Whole pipeline with a stand-in transcript: features -> 5-tier model -> result."""
+    import json
+    import soundfile as sf
+    from app import main as m, transcribe
+    passage = m.PASSAGE_BY_ID["mountain-path"]
+    words, t = [], 0.3
+    for w in " ".join(passage["paragraphs"]).split():
+        words.append({"word": w, "start": t, "end": t + 0.3}); t += 0.38
+    monkeypatch.setattr(transcribe, "enabled", lambda: True)
+    monkeypatch.setattr(transcribe, "transcribe_words", lambda path: words)
+    wav = tmp_path / "r.wav"
+    sf.write(wav, synth_reading([0.3] * 30), SAMPLE_RATE)
+    out = m._analyze_path(str(wav), passage)
+    mi = out["features"]["model_inputs"]
+    assert set(["wpm", "accuracy", "pause_placement", "pitch_variance"]) <= set(mi)
+    assert mi["accuracy"] == 100.0
+    r = out["result"]
+    assert r["tier"] in (1, 2, 3, 4, 5) and r["tier_name"]
+    assert r["status"] in ("ok", "listen", "unsure")
+    json.dumps(out)   # must be storable

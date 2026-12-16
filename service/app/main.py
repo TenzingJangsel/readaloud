@@ -27,7 +27,8 @@ from pydantic import BaseModel
 from . import firestore_rest as fs
 from . import transcribe
 from .align import word_features
-from .extract import extract_from_file
+from .extract import extract_features, load_audio
+from .features_v3 import model_inputs
 from .scoring import score
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -73,13 +74,16 @@ def _claims(authorization: str | None) -> dict | None:
 
 def _analyze_path(path: str, passage: dict) -> dict:
     with _analysis_lock:
-        features = extract_from_file(path, passage["word_count"])
-        asr_error = None
+        y = load_audio(path)
+        features = extract_features(y, passage["word_count"])
+        words, asr_error = None, None
         if transcribe.enabled():
             try:
-                features.update(word_features(passage["paragraphs"], transcribe.transcribe_words(path)))
+                words = transcribe.transcribe_words(path)
+                features.update(word_features(passage["paragraphs"], words))
             except Exception as e:      # keep the acoustic result if recognition fails
                 asr_error = str(e)
+        features["model_inputs"] = model_inputs(y, passage["paragraphs"], words)
         result = score(features)
         if asr_error:
             result["quality"].append(f"Word accuracy unavailable: {asr_error}")

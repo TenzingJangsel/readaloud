@@ -112,7 +112,9 @@ function renderLogin(error = "") {
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
-const LEVEL_TEXT = { good: "Good", intermediate: "Intermediate", poor: "Poor" };
+const TIER_NAMES = { 1: "Needs Support", 2: "Developing", 3: "Average", 4: "Good", 5: "Fluent" };
+const tierText = (t) => (TIER_NAMES[t] ? `${t}/5 · ${TIER_NAMES[t]}` : "–");
+const tierClass = (t) => (t <= 2 ? "listen" : t >= 4 ? "ok" : "unsure");
 const STATUS_TEXT = { listen: "Worth a listen", unsure: "Unsure", ok: "On track" };
 const exprWord = (st) => (st == null ? "–" : st < 1.7 ? "Flat" : st < 2.5 ? "Moderate" : "Expressive");
 const pct = (x) => (x == null ? "–" : `${Math.round(x * 100)}%`);
@@ -125,7 +127,7 @@ function releasedNumbers(f) {
   if (!f) return null;
   return { wcpm: f.wcpm ?? null, wpm: f.wpm, accuracy: f.accuracy ?? null, long_pauses: f.long_pauses,
            stuck_pauses: f.stuck_pauses ?? null, phrasing: f.phrasing ?? null, pitch_sd_st: f.pitch_sd_st,
-           stuck_words: f.stuck_words || [] };
+           stuck_words: f.stuck_words || [], pause_placement: f.model_inputs?.pause_placement ?? null };
 }
 
 // Ask for analysis without making the student wait; failures stay "pending" and a teacher can retry.
@@ -325,7 +327,7 @@ async function renderMyResults() {
 
   const tiles = approved.length ? `
     <div class="stats">
-      <div class="stat"><span class="note">Latest level</span><strong>${esc(LEVEL_TEXT[latest.review.level] || "–")}</strong></div>
+      <div class="stat"><span class="note">Latest level</span><strong>${esc(latest.review.level)}/5</strong><span class="note">${esc(TIER_NAMES[latest.review.level] || "")}</span></div>
       <div class="stat"><span class="note">${hasAcc ? "Avg. words correct / min" : "Avg. words / min"}</span><strong>${round(hasAcc ? avg("wcpm") : avg("wpm"))}</strong></div>
       ${hasAcc ? `<div class="stat"><span class="note">Avg. accuracy</span><strong>${pct(avg("accuracy"))}</strong></div>` : ""}
       <div class="stat"><span class="note">Avg. long pauses</span><strong>${avg("long_pauses") == null ? "–" : avg("long_pauses").toFixed(1)}</strong></div>
@@ -338,7 +340,7 @@ async function renderMyResults() {
   const items = mine.slice().reverse().map((r) => {
     const rv = r.review, n = rv?.numbers;
     const body = rv ? `
-        <p style="margin:0"><span class="status ${rv.level === "poor" ? "listen" : rv.level === "good" ? "ok" : "unsure"}">${esc(LEVEL_TEXT[rv.level] || "")}</span></p>
+        <p style="margin:0"><span class="status ${tierClass(rv.level)}">${esc(tierText(rv.level))}</span></p>
         ${rv.note ? `<p style="margin:0;line-height:1.55">${esc(rv.note)}</p>` : ""}
         ${n ? `<p class="note">${hasAcc && n.accuracy != null ? `${pct(n.accuracy)} words correct · ${round(n.wcpm)} words correct/min` : `${round(n.wpm)} words/min`} · ${n.long_pauses} long pause${n.long_pauses === 1 ? "" : "s"} · expression ${exprWord(n.pitch_sd_st).toLowerCase()}${n.stuck_words?.length ? ` · practise: ${esc([...new Set(n.stuck_words)].slice(0, 5).join(", "))}` : ""}</p>` : ""}`
       : `<p style="margin:0"><span class="status unsure">Pending</span> <span class="note">Waiting for your teacher to listen and check.</span></p>`;
@@ -523,8 +525,8 @@ function drawDash() {
         const a = r.main?.analysis, f = a?.features, keys = new Set((a?.result?.concerns || []).map((c) => c.key));
         const tool = !r.main ? `<span class="check">Not yet read</span>`
           : !a ? `<span class="check">${r.main.analysisStatus === "error" ? "Failed" : "Analysing…"}</span>`
-          : `<span class="status ${r.status}">${STATUS_TEXT[r.status] || "–"}</span>${a.result?.level_guess ? `<div class="check">guess: ${LEVEL_TEXT[a.result.level_guess]}</div>` : ""}`;
-        const teacher = r.main?.review ? `<span class="status ok">${LEVEL_TEXT[r.main.review.level]}</span>` : r.main ? `<span class="check">Pending</span>` : "";
+          : `<span class="status ${r.status}">${STATUS_TEXT[r.status] || "–"}</span>${a.result?.tier ? `<div class="check">suggests ${a.result.tier}/5</div>` : ""}`;
+        const teacher = r.main?.review ? `<span class="status ${tierClass(r.main.review.level)}">${esc(tierText(r.main.review.level))}</span>` : r.main ? `<span class="check">Pending</span>` : "";
         return `<tr data-id="${esc(r.student.studentId)}" class="${dash.selected === r.student.studentId ? "sel" : ""}" tabindex="0">
           <td style="width:40px">${avatar(r.student, 32)}</td>
           <td style="color:var(--muted)">${esc(r.student.roll || "–")}</td>
@@ -563,6 +565,7 @@ async function drawPanel(row) {
 
   const rec = row.reads[dash.reading] || row.main;
   const a = rec.analysis, f = a?.features, res = a?.result || {};
+  const mi = f?.model_inputs || {};
   const concerns = res.concerns || [];
   const keys = new Set(concerns.map((c) => c.key));
   const c = (k) => concerns.find((x) => x.key === k)?.detail;
@@ -582,7 +585,8 @@ async function drawPanel(row) {
         <button class="btn" id="reanalyse" style="align-self:flex-start">Analyse now</button></div>` : ""}
     ${(res.quality || []).map((q) => `<p class="error">${esc(q)}</p>`).join("")}
     ${f ? `<dl>
-      ${res.level_guess ? `<div><dt>Tool's guess: ${LEVEL_TEXT[res.level_guess]}</dt><dd>${res.source === "model" ? "From the trained model." : "From starting rules, so treat it as a hint."}</dd></div>` : ""}
+      ${res.tier ? `<div><dt>Tool suggests: ${esc(tierText(res.tier))}</dt><dd>${res.probs ? `Model confidence ${Math.round(Math.max(...Object.values(res.probs)) * 100)}%. ` : ""}${res.tips?.length ? `Work on: ${esc(res.tips.join(", "))}.` : "No obvious weak spots."}</dd></div>` : ""}
+      ${mi.pause_placement != null ? item("pp", `Pause placement: ${Math.round(mi.pause_placement)}%`, `${mi.correct_pauses} pauses at punctuation, ${mi.hesitation_pauses} hesitations.`) : ""}
       ${f.accuracy != null ? item("accuracy", `Accuracy: ${pct(f.accuracy)} (${f.words_correct}/${f.words_total} words)`,
           (c("accuracy") ? esc(c("accuracy")) + " " : "") + (f.misread?.length ? `Misread or skipped: ${misreadList(f, rec.passageId)}` : "No misread words.")) : ""}
       ${f.stuck_pauses != null ? item("stuck", `Got stuck: ${f.stuck_pauses} time${f.stuck_pauses === 1 ? "" : "s"}`,
@@ -591,11 +595,11 @@ async function drawPanel(row) {
           esc(c("phrasing") || `${f.choppy_pauses} short mid-phrase pauses.`)) : ""}
       ${item("pauses", `Long pauses: ${f.long_pauses}`, esc(c("pauses") || `Longest ${f.longest_pause}s. ${Math.round(f.pause_ratio * 100)}% of reading time silent.`))}
       ${item("pace", `Pace: ${round(f.wcpm ?? f.wpm)} ${f.wcpm != null ? "words correct" : "words"}/min`, esc(c("pace") || "Within the usual range."))}
-      ${item("expression", `Expression: ${exprWord(f.pitch_sd_st).toLowerCase()}`, esc(c("expression") || `Pitch spread ${f.pitch_sd_st} semitones.`))}
+      ${item("expression", `Expression: ${exprWord(f.pitch_sd_st).toLowerCase()}`, esc(c("expression") || `Pitch spread ${f.pitch_sd_st} semitones${mi.pitch_variance != null ? ` (variance ${Math.round(mi.pitch_variance)} Hz²)` : ""}.`))}
     </dl>` : ""}
     <fieldset>
-      <legend>Your verdict after listening</legend>
-      ${["good", "intermediate", "poor"].map((l) => `<label class="radio"><input type="radio" name="lvl" value="${l}" ${rv?.level === l ? "checked" : ""}>${LEVEL_TEXT[l]}</label>`).join("")}
+      <legend>Your level after listening (1–5)</legend>
+      ${[5, 4, 3, 2, 1].map((l) => `<label class="radio"><input type="radio" name="lvl" value="${l}" ${Number(rv?.level) === l ? "checked" : ""}>${l} · ${TIER_NAMES[l]}</label>`).join("")}
       <textarea id="tnote" aria-label="Comment for the student" placeholder="Comment for the student (they will see this)">${esc(rv?.note || "")}</textarea>
       <div style="display:flex;align-items:center;gap:12px;margin-top:6px;flex-wrap:wrap">
         <button class="btn primary" id="approve">${rv ? "Update released result" : "Approve and release"}</button>
@@ -612,10 +616,10 @@ async function drawPanel(row) {
   });
   $("#approve").onclick = async () => {
     const v = panel.querySelector("input[name=lvl]:checked");
-    if (!v) { $("#savedMsg").textContent = "Choose Good, Intermediate or Poor first."; return; }
+    if (!v) { $("#savedMsg").textContent = "Choose a level from 1 to 5 first."; return; }
     $("#approve").disabled = true;
     try {
-      const review = { level: v.value, note: $("#tnote").value.trim(), numbers: releasedNumbers(f) };
+      const review = { level: Number(v.value), note: $("#tnote").value.trim(), numbers: releasedNumbers(f) };
       await store.approve(rec.id, review);
       rec.review = { ...review, approvedAt: Date.now() };
       $("#savedMsg").textContent = "Released to the student.";
@@ -662,12 +666,13 @@ async function drawWaveform(canvas, url, pauses) {
 function downloadCsv() {
   const F = ["wpm", "pause_ratio", "long_pauses", "longest_pause", "pitch_sd_st", "accuracy", "wcpm", "skipped",
              "substituted", "repetitions", "phrasing", "choppy_pauses", "stuck_pauses", "run_on_stops"];
-  const cols = ["student_id", "class", "roll", "passage_id", "week", "read_number", ...F, "tool_status", "tool_level", "teacher_level", "teacher_note"];
+  const M = ["wpm", "accuracy", "pause_placement", "pitch_variance"];   // the 1–5 model's inputs (prefixed m_)
+  const cols = ["student_id", "class", "roll", "passage_id", "week", "read_number", ...F, ...M.map((k) => `m_${k}`), "tool_status", "tool_tier", "teacher_level", "teacher_note"];
   const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const lines = [cols.join(",")].concat(dash.recs.map((r) => [
     r.studentId, r.className, r.roll, r.passageId, r.week, r.readNumber,
-    ...F.map((k) => r.analysis?.features?.[k]),
-    r.analysis?.result?.status, r.analysis?.result?.level_guess, r.review?.level, r.review?.note].map(q).join(",")));
+    ...F.map((k) => r.analysis?.features?.[k]), ...M.map((k) => r.analysis?.features?.model_inputs?.[k]),
+    r.analysis?.result?.status, r.analysis?.result?.tier, r.review?.level, r.review?.note].map(q).join(",")));
   const a = Object.assign(document.createElement("a"), {
     href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })),
     download: `readaloud_${dash.className}_${dash.passageId}_${dash.week}.csv`,
