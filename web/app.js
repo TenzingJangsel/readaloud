@@ -19,18 +19,6 @@ const api = {
     if (!r.ok) throw new Error("Could not load the passage.");
     return (passages = await r.json());
   },
-  async analyze(blob, filename, passageId) {
-    const fd = new FormData();
-    fd.append("audio", blob, filename);
-    fd.append("passage_id", passageId);
-    const token = await store.getToken();
-    const r = await fetch(`${CONFIG.API_URL}/analyze`, {
-      method: "POST", body: fd, headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.detail || `Analysis failed (${r.status}).`);
-    return body;
-  },
   async compress(blob, filename) {
     const fd = new FormData();
     fd.append("audio", blob, filename);
@@ -51,8 +39,6 @@ async function fitAudio(blob, filename, ext) {
   return { blob: new Blob([small], { type: "audio/webm" }), ext: "webm" };
 }
 
-// A recording that couldn't be analysed is still saved, marked for a listen.
-const failedAnalysis = (msg) => ({ features: null, result: { status: "unsure", p_listen: null, concerns: [], quality: [msg], source: "error" } });
 
 // ---------------------------------------------------------------------------
 // Shell
@@ -70,7 +56,7 @@ function route() {
   setHeader();
   if (!me) return renderLogin();
   if (me.role === "teacher") return renderDashboard();
-  return renderRead();
+  return renderStudent();
 }
 
 // ---------------------------------------------------------------------------
@@ -124,20 +110,59 @@ function renderLogin(error = "") {
 }
 
 // ---------------------------------------------------------------------------
-// Student: read and record
+// Shared helpers
+// ---------------------------------------------------------------------------
+const LEVEL_TEXT = { good: "Good", intermediate: "Intermediate", poor: "Poor" };
+const STATUS_TEXT = { listen: "Worth a listen", unsure: "Unsure", ok: "On track" };
+const exprWord = (st) => (st == null ? "–" : st < 1.7 ? "Flat" : st < 2.5 ? "Moderate" : "Expressive");
+const pct = (x) => (x == null ? "–" : `${Math.round(x * 100)}%`);
+const round = (x) => (x == null ? "–" : Math.round(x));
+const fmtDate = (ms) => new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
+const passageTitle = (id) => passages?.find((p) => p.id === id)?.title || id;
+
+// Numbers a teacher releases to the student along with the level.
+function releasedNumbers(f) {
+  if (!f) return null;
+  return { wcpm: f.wcpm ?? null, wpm: f.wpm, accuracy: f.accuracy ?? null, long_pauses: f.long_pauses,
+           stuck_pauses: f.stuck_pauses ?? null, phrasing: f.phrasing ?? null, pitch_sd_st: f.pitch_sd_st,
+           stuck_words: f.stuck_words || [] };
+}
+
+// Ask for analysis without making the student wait; failures stay "pending" and a teacher can retry.
+function analyseInBackground(recId) {
+  store.requestAnalysis(recId).catch((e) => console.warn("Analysis will be retried by a teacher:", e.message));
+}
+
+// ---------------------------------------------------------------------------
+// Student: tabs "This week's reading" and "My results"
 // ---------------------------------------------------------------------------
 let recorderCleanup = null;
+let studentTab = "read";
+
+function studentShell(inner) {
+  return `<div class="read">
+    <div class="tabs" role="tablist" aria-label="Student pages">
+      <button class="tab" role="tab" data-st="read" aria-selected="${studentTab === "read"}">This week's reading</button>
+      <button class="tab" role="tab" data-st="results" aria-selected="${studentTab === "results"}">My results</button>
+    </div>${inner}</div>`;
+}
+function bindStudentTabs() {
+  view.querySelectorAll("[data-st]").forEach((b) => (b.onclick = () => { studentTab = b.dataset.st; renderStudent(); }));
+}
+function renderStudent(flash = "") {
+  recorderCleanup?.(); recorderCleanup = null;
+  return studentTab === "results" ? renderMyResults() : renderRead(flash);
+}
 
 async function renderRead(flash = "") {
-  recorderCleanup?.();
-  view.innerHTML = `<div class="read"><p class="note">Loading…</p></div>`;
+  view.innerHTML = studentShell(`<p class="note">Loading…</p>`); bindStudentTabs();
   let passage, mine;
   const week = isoWeek();
   try {
     passage = (await api.passages()).find((p) => p.id === CONFIG.CURRENT_PASSAGE_ID);
     mine = await store.listMine(me.uid, passage.id, week);
   } catch (e) {
-    view.innerHTML = `<div class="read"><p class="error">${esc(e.message)} Check your internet and try again.</p></div>`;
+    view.innerHTML = studentShell(`<p class="error">${esc(e.message)} Check your internet and try again.</p>`); bindStudentTabs();
     return;
   }
   const done = mine.length;
@@ -146,24 +171,24 @@ async function renderRead(flash = "") {
   const opensAt = last ? last.createdAt + CONFIG.READ_BREAK_MINUTES * 60000 : 0;
   const waiting = done === 1 && Date.now() < opensAt;
 
-  const header = `
+  const header = (label) => `
     <div style="display:flex;flex-direction:column;gap:10px">
-      <span class="eyebrow">${weekLabel(week)} · Reading ${readNumber} of 2</span>
+      <span class="eyebrow">${weekLabel(week)} · ${label}</span>
       <h1 class="title">${esc(passage.title)}</h1>
       <p class="lead" style="font-size:15px">Read the passage aloud once, clearly and at your normal pace. If you make a mistake, keep going.</p>
     </div>`;
-  const text = `<article class="passage">${passage.paragraphs.map((p) => `<p>${esc(p)}</p>`).join("")}</article>`;
 
   if (done >= 2) {
-    view.innerHTML = `<div class="read">${header.replace(`Reading ${readNumber} of 2`, "Both readings done")}
+    view.innerHTML = studentShell(`${header("Both readings done")}
       <div class="done-box"><strong>Thank you. Both readings are saved for this week.</strong>
-      <p class="note">Your teacher will listen and give you feedback in class.</p></div></div>`;
+      <p class="note">Your results appear under <strong>My results</strong> after your teacher has listened and checked them.</p></div>`);
+    bindStudentTabs();
     return;
   }
 
-  view.innerHTML = `<div class="read">${header}
+  view.innerHTML = studentShell(`${header(`Reading ${readNumber} of 2`)}
     ${flash ? `<div class="done-box"><strong>${esc(flash)}</strong></div>` : ""}
-    ${text}
+    <article class="passage">${passage.paragraphs.map((p) => `<p>${esc(p)}</p>`).join("")}</article>
     <div class="recorder">
       <span class="rec-state" id="recState"><span class="dot" aria-hidden="true"></span><span id="recLabel">Ready</span></span>
       <span class="timer" id="timer" aria-label="Time recorded">0:00</span>
@@ -172,12 +197,13 @@ async function renderRead(flash = "") {
     </div>
     <p class="note" id="recNote">${waiting
       ? `Reading 2 opens at ${new Date(opensAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Take a short break.`
-      : readNumber === 1 ? "Reading 2 opens after a short break." : "This is your second reading."}</p>
-  </div>`;
+      : readNumber === 1 ? "Reading 2 opens after a short break." : "This is your second reading."}</p>`);
+  bindStudentTabs();
 
   if (waiting) {
-    const t = setTimeout(() => renderRead(), opensAt - Date.now() + 500);
+    const t = setTimeout(() => renderStudent(), opensAt - Date.now() + 500);
     recorderCleanup = () => clearTimeout(t);
+    return;
   }
   setupRecorder({ passage, week, readNumber });
 }
@@ -195,15 +221,12 @@ function setupRecorder({ passage, week, readNumber }) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     const bars = Math.floor(w / 6);
-    // Auto-scale to the loudest level so far, so quiet voices still show.
-    const peak = Math.max(0.02, ...levels.slice(-600));
+    const peak = Math.max(0.02, ...levels.slice(-600));   // auto-scale so quiet voices still show
     for (let i = 0; i < bars; i++) {
       const lv = levels[levels.length - bars + i];
       const bh = lv === undefined ? 4 : Math.max(4, Math.min(h, (lv / peak) * h * 0.95));
       ctx.fillStyle = lv === undefined ? "#D5DAE2" : "#1E3A5F";
-      ctx.beginPath();
-      ctx.roundRect(i * 6, (h - bh) / 2, 3, bh, 1.5);
-      ctx.fill();
+      ctx.beginPath(); ctx.roundRect(i * 6, (h - bh) / 2, 3, bh, 1.5); ctx.fill();
     }
   }
   draw();
@@ -219,7 +242,7 @@ function setupRecorder({ passage, week, readNumber }) {
     timer.textContent = fmtTime(secs);
     if (secs >= CONFIG.MAX_RECORD_SECONDS) { stop(); return; }
     draw();
-    raf = setTimeout(() => requestAnimationFrame(tick), 60);   // ~one bar per 80 ms
+    raf = setTimeout(() => requestAnimationFrame(tick), 60);
   }
 
   async function start() {
@@ -264,15 +287,12 @@ function setupRecorder({ passage, week, readNumber }) {
       note.textContent = "That recording was too short. Press Start reading and read the whole passage.";
       return;
     }
-    note.textContent = "Checking your recording…";
-    let analysis;
-    try { analysis = await api.analyze(blob, `reading.${ext}`, passage.id); }
-    catch (e) { analysis = failedAnalysis(`Could not analyse: ${e.message}`); }
     try {
       note.textContent = "Saving…";
       const fit = await fitAudio(blob, `reading.${ext}`, ext);
-      await store.addRecording({ ...fit, owner: me, passageId: passage.id, week, readNumber, analysis });
-      renderRead(readNumber === 1 ? "Reading 1 saved. Well done." : "");
+      const id = await store.addRecording({ ...fit, owner: me, passageId: passage.id, week, readNumber });
+      analyseInBackground(id);
+      renderStudent(readNumber === 1 ? "Reading 1 saved. Well done." : "");
     } catch (e) {
       note.textContent = `Could not save: ${e.message}. Please tell your teacher.`;
       label.textContent = "Not saved"; btn.textContent = "Try again"; btn.disabled = false;
@@ -289,18 +309,119 @@ function setupRecorder({ passage, week, readNumber }) {
   };
 }
 
+// ---- My results ------------------------------------------------------------
+async function renderMyResults() {
+  view.innerHTML = studentShell(`<p class="note">Loading…</p>`); bindStudentTabs();
+  let mine;
+  try { [mine] = await Promise.all([store.listAllMine(me.uid), api.passages()]); }
+  catch (e) { view.innerHTML = studentShell(`<p class="error">${esc(e.message)}</p>`); bindStudentTabs(); return; }
+
+  const approved = mine.filter((r) => r.review);
+  const nums = approved.map((r) => r.review.numbers).filter(Boolean);
+  const avg = (k) => { const v = nums.map((n) => n[k]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const hasAcc = nums.some((n) => n.accuracy != null);
+  const latest = approved[approved.length - 1];
+  const pace = (n) => n.wcpm ?? n.wpm;
+
+  const tiles = approved.length ? `
+    <div class="stats">
+      <div class="stat"><span class="note">Latest level</span><strong>${esc(LEVEL_TEXT[latest.review.level] || "–")}</strong></div>
+      <div class="stat"><span class="note">${hasAcc ? "Avg. words correct / min" : "Avg. words / min"}</span><strong>${round(hasAcc ? avg("wcpm") : avg("wpm"))}</strong></div>
+      ${hasAcc ? `<div class="stat"><span class="note">Avg. accuracy</span><strong>${pct(avg("accuracy"))}</strong></div>` : ""}
+      <div class="stat"><span class="note">Avg. long pauses</span><strong>${avg("long_pauses") == null ? "–" : avg("long_pauses").toFixed(1)}</strong></div>
+      <div class="stat"><span class="note">Expression</span><strong>${exprWord(avg("pitch_sd_st"))}</strong></div>
+    </div>` : "";
+
+  const chart = nums.length >= 2 ? trendChart(approved.map((r) => ({ y: pace(r.review.numbers), label: `${weekLabel(r.week)}, reading ${r.readNumber}` })),
+    hasAcc ? "Words correct per minute" : "Words per minute") : "";
+
+  const items = mine.slice().reverse().map((r) => {
+    const rv = r.review, n = rv?.numbers;
+    const body = rv ? `
+        <p style="margin:0"><span class="status ${rv.level === "poor" ? "listen" : rv.level === "good" ? "ok" : "unsure"}">${esc(LEVEL_TEXT[rv.level] || "")}</span></p>
+        ${rv.note ? `<p style="margin:0;line-height:1.55">${esc(rv.note)}</p>` : ""}
+        ${n ? `<p class="note">${hasAcc && n.accuracy != null ? `${pct(n.accuracy)} words correct · ${round(n.wcpm)} words correct/min` : `${round(n.wpm)} words/min`} · ${n.long_pauses} long pause${n.long_pauses === 1 ? "" : "s"} · expression ${exprWord(n.pitch_sd_st).toLowerCase()}${n.stuck_words?.length ? ` · practise: ${esc([...new Set(n.stuck_words)].slice(0, 5).join(", "))}` : ""}</p>` : ""}`
+      : `<p style="margin:0"><span class="status unsure">Pending</span> <span class="note">Waiting for your teacher to listen and check.</span></p>`;
+    return `<li class="result-item">
+      <div class="result-head"><strong>${esc(passageTitle(r.passageId))}</strong>
+        <span class="note">${weekLabel(r.week)} · Reading ${r.readNumber} · ${fmtDate(r.createdAt)}</span></div>
+      ${body}
+      <button class="btn" data-play="${esc(r.id)}" style="align-self:flex-start">Play my recording</button>
+      <audio data-audio="${esc(r.id)}" controls hidden style="width:100%"></audio>
+    </li>`;
+  }).join("");
+
+  view.innerHTML = studentShell(`
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <span class="eyebrow">${me.studentId} · Class ${esc(me.className)}</span>
+      <h1 class="title">My results</h1>
+      <p class="lead" style="font-size:15px">${mine.length
+        ? `${mine.length} reading${mine.length === 1 ? "" : "s"} recorded, ${approved.length} checked by your teacher.`
+        : "You haven't recorded a reading yet."}</p>
+    </div>
+    ${tiles}${chart}
+    ${mine.length ? `<ul class="results">${items}</ul>` : ""}`);
+  bindStudentTabs();
+  view.querySelectorAll("[data-play]").forEach((b) => (b.onclick = async () => {
+    const rec = mine.find((r) => r.id === b.dataset.play);
+    const audio = view.querySelector(`[data-audio="${CSS.escape(rec.id)}"]`);
+    b.disabled = true; b.textContent = "Loading…";
+    try {
+      const url = await store.audioUrl(rec);
+      if (!url) throw new Error();
+      audio.src = url; audio.hidden = false; b.remove(); audio.play().catch(() => {});
+    } catch { b.textContent = "Recording not available"; }
+  }));
+}
+
+// Single-series line chart: one hue, 2px line, 8px dots with hover labels, light grid.
+function trendChart(points, yTitle) {
+  const W = 680, H = 200, L = 40, R = 16, T = 16, B = 28;
+  const ys = points.map((p) => p.y).filter((y) => y != null);
+  if (ys.length < 2) return "";
+  const lo = Math.max(0, Math.floor((Math.min(...ys) - 10) / 20) * 20), hi = Math.ceil((Math.max(...ys) + 10) / 20) * 20;
+  const x = (i) => L + (i * (W - L - R)) / Math.max(1, points.length - 1);
+  const y = (v) => T + (1 - (v - lo) / (hi - lo || 1)) * (H - T - B);
+  const ticks = []; for (let v = lo; v <= hi; v += Math.max(20, Math.round((hi - lo) / 4 / 20) * 20)) ticks.push(v);
+  const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.y).toFixed(1)}`).join(" ");
+  const last = points[points.length - 1];
+  return `<figure class="chart" style="margin:0">
+    <figcaption class="note" style="margin-bottom:6px">${esc(yTitle)}, by checked reading</figcaption>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(yTitle)} over time, from ${round(points[0].y)} to ${round(last.y)}">
+      ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#E8E4DB" stroke-width="1"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="#5E6470">${v}</text>`).join("")}
+      <path d="${path}" fill="none" stroke="#1E3A5F" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      ${points.map((p, i) => `<g><circle cx="${x(i)}" cy="${y(p.y)}" r="4.5" fill="#1E3A5F" stroke="#FBFAF7" stroke-width="2"/>
+        <circle cx="${x(i)}" cy="${y(p.y)}" r="14" fill="transparent"><title>${esc(p.label)}: ${round(p.y)}</title></circle></g>`).join("")}
+      <text x="${x(points.length - 1)}" y="${y(last.y) - 12}" text-anchor="end" font-size="12" font-weight="600" fill="#1F2430">${round(last.y)}</text>
+      <text x="${L}" y="${H - 8}" font-size="11" fill="#5E6470">${esc(points[0].label)}</text>
+      <text x="${W - R}" y="${H - 8}" text-anchor="end" font-size="11" fill="#5E6470">${esc(last.label)}</text>
+    </svg></figure>`;
+}
+
 // ---------------------------------------------------------------------------
 // Teacher dashboard
 // ---------------------------------------------------------------------------
-const dash = { className: null, passageId: CONFIG.CURRENT_PASSAGE_ID, week: isoWeek(), tab: "listen", selected: null, reading: 1, recs: [], students: [] };
+const dash = { className: null, passageId: CONFIG.CURRENT_PASSAGE_ID, week: isoWeek(), tab: "check", selected: null, reading: 1, recs: [], students: [] };
 const ORDER = { listen: 0, unsure: 1, ok: 2 };
-const STATUS_TEXT = { listen: "Worth a listen", unsure: "Unsure", ok: "On track" };
-const exprWord = (st) => (st == null ? "–" : st < 1.7 ? "Flat" : st < 2.5 ? "Moderate" : "Expressive");
 
 function weeksBack(n) {
   const out = [];
   for (let i = 0; i < n; i++) out.push(isoWeek(new Date(Date.now() - i * 7 * 86400000)));
   return out;
+}
+function initials(id) { return esc(String(id).slice(-4)); }
+function avatar(student, size) {
+  const fallback = `<span class="avatar-fallback" style="width:${size}px;height:${size}px;font-size:${Math.round(size / 3.2)}px">${initials(student.studentId)}</span>`;
+  const src = student.photoSrc || student.photoUrl;
+  if (!src) return fallback;
+  return `<img class="avatar" src="${esc(src)}" alt="Photo of ${esc(student.studentId)}" width="${size}" height="${size}"
+    referrerpolicy="no-referrer" loading="lazy" data-fallback="${esc(fallback)}">`;
+}
+function bindAvatarFallbacks(root) {
+  root.querySelectorAll("img.avatar").forEach((img) => {
+    const swap = () => { img.outerHTML = img.dataset.fallback; };
+    if (img.complete && img.naturalWidth === 0) swap(); else img.addEventListener("error", swap, { once: true });
+  });
 }
 
 async function renderDashboard() {
@@ -336,7 +457,7 @@ async function renderDashboard() {
       <section>
         <div class="tabs" role="tablist" aria-label="Filter students" id="tabs"></div>
         <div class="tablewrap" id="table"></div>
-        <p class="note">Figures in brown are outside the usual range. Results use Reading 1, the first (unpractised) reading.</p>
+        <p class="note">Figures in brown are outside the usual range. Students see nothing until you approve and release a result.</p>
       </section>
       <aside class="panel" id="panel"><p class="note">Select a student to listen and check the result.</p></aside>
     </div>
@@ -350,12 +471,12 @@ async function renderDashboard() {
 }
 
 async function loadDash() {
-  const passage = passages.find((p) => p.id === dash.passageId);
   $("#dEyebrow").textContent = `Class ${dash.className} · ${weekLabel(dash.week)}`;
-  $("#dTitle").textContent = passage?.title || "";
+  $("#dTitle").textContent = passageTitle(dash.passageId);
   try {
     [dash.recs, dash.students] = await Promise.all([
       store.listClass(dash.className, dash.passageId, dash.week), store.listStudents(dash.className)]);
+    await store.loadPhotos(dash.students);
   } catch (e) {
     $("#table").innerHTML = `<p class="error">${esc(e.message)}</p>`; return;
   }
@@ -370,45 +491,51 @@ function studentRows() {
     byId.get(r.studentId).reads[r.readNumber] = r;          // latest wins
   }
   return [...byId.values()].map((x) => {
-    const main = x.reads[1] || x.reads[2] || null;
-    return { ...x, main, status: main?.result?.status || null };
+    const main = x.reads[1] || x.reads[2] || null;          // reading 1 = the cold read
+    return { ...x, main, status: main?.analysis?.result?.status || null, approved: !!main?.review };
   });
 }
 
 function drawDash() {
   const rows = studentRows();
   const read = rows.filter((r) => r.main);
-  const count = (s) => read.filter((r) => r.status === s).length;
+  const toCheck = read.filter((r) => !r.approved), approved = read.filter((r) => r.approved);
   const notYet = rows.filter((r) => !r.main);
+  const listen = toCheck.filter((r) => r.status === "listen").length;
   $("#dSummary").innerHTML = rows.length
-    ? `${read.length} of ${rows.length} students have read. <strong style="color:var(--flag);font-weight:600">${count("listen")} ${count("listen") === 1 ? "is" : "are"} worth a listen</strong>, and the system was unsure about ${count("unsure")}.`
+    ? `${read.length} of ${rows.length} students have read. ${toCheck.length} to check${listen ? `, <strong style="color:var(--flag);font-weight:600">${listen} worth a listen first</strong>` : ""}. ${approved.length} released.`
     : "No students found for this class.";
 
-  const tabs = [["listen", `Listen first (${count("listen")})`], ["unsure", `Unsure (${count("unsure")})`],
-                ["all", `All (${read.length})`], ["notyet", `Not yet read (${notYet.length})`]];
+  const tabs = [["check", `To check (${toCheck.length})`], ["approved", `Released (${approved.length})`], ["notyet", `Not yet read (${notYet.length})`]];
   $("#tabs").innerHTML = tabs.map(([k, t]) => `<button class="tab" role="tab" data-tab="${k}" aria-selected="${dash.tab === k}">${t}</button>`).join("");
   $("#tabs").querySelectorAll(".tab").forEach((b) => (b.onclick = () => { dash.tab = b.dataset.tab; drawDash(); }));
 
-  let list = dash.tab === "notyet" ? notYet : dash.tab === "all" ? read : read.filter((r) => r.status === dash.tab);
+  let list = dash.tab === "notyet" ? notYet : dash.tab === "approved" ? approved : toCheck;
   list = list.sort((a, b) => (ORDER[a.status] ?? 3) - (ORDER[b.status] ?? 3) || String(a.student.roll).localeCompare(String(b.student.roll)));
 
   if (!list.length) {
-    $("#table").innerHTML = `<p class="empty">${dash.tab === "notyet" ? "Everyone has read." : "Nobody in this list."}</p>`;
+    $("#table").innerHTML = `<p class="empty">${dash.tab === "notyet" ? "Everyone has read." : dash.tab === "check" ? "Nothing left to check." : "Nothing released yet."}</p>`;
   } else {
+    const hasAcc = dash.recs.some((r) => r.analysis?.features?.accuracy != null);
     $("#table").innerHTML = `<table>
-      <thead><tr><th>Roll</th><th>Student ID</th><th>Words/min</th><th>Long pauses</th><th>Expression</th><th>Result</th><th>Checked</th></tr></thead>
+      <thead><tr><th></th><th>Roll</th><th>Student ID</th><th>${hasAcc ? "Correct/min" : "Words/min"}</th>${hasAcc ? "<th>Accuracy</th>" : ""}<th>Stuck / long pauses</th><th>Expression</th><th>Tool</th><th>Teacher</th></tr></thead>
       <tbody>${list.map((r) => {
-        const f = r.main?.features, keys = new Set((r.main?.result?.concerns || []).map((c) => c.key));
-        const check = r.main?.teacherLabel == null ? "" : r.main.teacherLabel === 1 ? "Needs support" : "Reads fine";
+        const a = r.main?.analysis, f = a?.features, keys = new Set((a?.result?.concerns || []).map((c) => c.key));
+        const tool = !r.main ? `<span class="check">Not yet read</span>`
+          : !a ? `<span class="check">${r.main.analysisStatus === "error" ? "Failed" : "Analysing…"}</span>`
+          : `<span class="status ${r.status}">${STATUS_TEXT[r.status] || "–"}</span>${a.result?.level_guess ? `<div class="check">guess: ${LEVEL_TEXT[a.result.level_guess]}</div>` : ""}`;
+        const teacher = r.main?.review ? `<span class="status ok">${LEVEL_TEXT[r.main.review.level]}</span>` : r.main ? `<span class="check">Pending</span>` : "";
         return `<tr data-id="${esc(r.student.studentId)}" class="${dash.selected === r.student.studentId ? "sel" : ""}" tabindex="0">
+          <td style="width:40px">${avatar(r.student, 32)}</td>
           <td style="color:var(--muted)">${esc(r.student.roll || "–")}</td>
           <td style="font-weight:500">${esc(r.student.studentId)}</td>
-          <td class="${keys.has("pace") ? "off" : ""}">${f ? Math.round(f.wpm) : "–"}</td>
-          <td class="${keys.has("pauses") ? "off" : ""}">${f ? f.long_pauses : "–"}</td>
+          <td class="${keys.has("pace") ? "off" : ""}">${f ? round(f.wcpm ?? f.wpm) : "–"}</td>
+          ${hasAcc ? `<td class="${keys.has("accuracy") ? "off" : ""}">${f ? pct(f.accuracy) : "–"}</td>` : ""}
+          <td class="${keys.has("stuck") || keys.has("pauses") ? "off" : ""}">${f ? `${f.stuck_pauses ?? "–"} / ${f.long_pauses}` : "–"}</td>
           <td class="${keys.has("expression") ? "off" : ""}">${f ? exprWord(f.pitch_sd_st) : "–"}</td>
-          <td>${r.status ? `<span class="status ${r.status}">${STATUS_TEXT[r.status]}</span>` : `<span class="check">Not yet read</span>`}</td>
-          <td class="check">${esc(check)}</td></tr>`;
+          <td>${tool}</td><td>${teacher}</td></tr>`;
       }).join("")}</tbody></table>`;
+    bindAvatarFallbacks($("#table"));
     $("#table").querySelectorAll("tbody tr").forEach((tr) => {
       const open = () => { dash.selected = tr.dataset.id; dash.reading = 1; drawDash(); };
       tr.onclick = open;
@@ -418,23 +545,32 @@ function drawDash() {
   drawPanel(rows.find((r) => r.student.studentId === dash.selected));
 }
 
+function misreadList(f, passageId) {
+  const words = (passages.find((p) => p.id === passageId)?.paragraphs || []).join(" ").split(/\s+/);
+  return (f.misread || []).slice(0, 12).map((m) => {
+    const w = (words[m.i] || "").replace(/[^\w'’-]/g, "");
+    return m.said ? `${esc(w)} → <em>${esc(m.said)}</em>` : `${esc(w)} (skipped)`;
+  }).join(", ");
+}
+
 async function drawPanel(row) {
   const panel = $("#panel");
   if (!row) { panel.innerHTML = `<p class="note">Select a student to listen and check the result.</p>`; return; }
-  if (!row.main) { panel.innerHTML = `<h2>${esc(row.student.studentId)}</h2><p class="note">No reading recorded this week yet.</p>`; return; }
+  const head = (sub) => `<div class="panel-head">${avatar(row.student, 96)}
+      <div style="display:flex;flex-direction:column;gap:4px;min-width:0"><h2>${esc(row.student.studentId)}</h2>
+      <span class="note">Roll ${esc(row.student.roll || "–")}${sub}</span></div></div>`;
+  if (!row.main) { panel.innerHTML = `${head("")}<p class="note">No reading recorded this week yet.</p>`; bindAvatarFallbacks(panel); return; }
+
   const rec = row.reads[dash.reading] || row.main;
-  const f = rec.features, res = rec.result || {};
+  const a = rec.analysis, f = a?.features, res = a?.result || {};
   const concerns = res.concerns || [];
   const keys = new Set(concerns.map((c) => c.key));
-  const item = (key, title, detail) => `<div><dt class="${keys.has(key) ? "off" : ""}">${esc(title)}</dt><dd>${esc(detail)}</dd></div>`;
-  const c = (k) => concerns.find((x) => x.key === k);
+  const c = (k) => concerns.find((x) => x.key === k)?.detail;
+  const item = (key, title, detail) => `<div><dt class="${keys.has(key) ? "off" : ""}">${title}</dt><dd>${detail}</dd></div>`;
+  const rv = rec.review;
 
   panel.innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:4px">
-      <span class="note">Roll ${esc(row.student.roll || "–")} · Reading ${rec.readNumber}${f ? ` · ${fmtTime(f.duration_s)}` : ""}</span>
-      <h2>${esc(row.student.studentId)}</h2>
-      ${res.status ? `<span class="status ${res.status}">${STATUS_TEXT[res.status]}</span>` : ""}
-    </div>
+    ${head(` · Reading ${rec.readNumber}${f ? ` · ${fmtTime(f.duration_s)}` : ""}`)}
     ${row.reads[1] && row.reads[2] ? `<div class="tabs" role="tablist" aria-label="Reading">${[1, 2].map((n) =>
       `<button class="tab" role="tab" data-r="${n}" aria-selected="${rec.readNumber === n}">Reading ${n}</button>`).join("")}</div>` : ""}
     <div style="display:flex;flex-direction:column;gap:10px">
@@ -442,34 +578,50 @@ async function drawPanel(row) {
       <audio id="player" controls preload="metadata" style="width:100%"></audio>
       <span class="note">Shaded: pauses of 1 second or more</span>
     </div>
+    ${!a ? `<div class="done-box"><p class="note" style="margin:0">${rec.analysisStatus === "error" ? "Analysis failed." : "Not analysed yet. The free server may be waking up."}</p>
+        <button class="btn" id="reanalyse" style="align-self:flex-start">Analyse now</button></div>` : ""}
     ${(res.quality || []).map((q) => `<p class="error">${esc(q)}</p>`).join("")}
     ${f ? `<dl>
-      ${item("pauses", `Hesitation: ${f.long_pauses} long pause${f.long_pauses === 1 ? "" : "s"}`, c("pauses")?.detail || `Longest pause ${f.longest_pause}s. ${Math.round(f.pause_ratio * 100)}% of reading time silent.`)}
-      ${item("pace", `Pace: ${Math.round(f.wpm)} words/min`, c("pace")?.detail || "Within the usual range.")}
-      ${item("expression", `Expression: ${exprWord(f.pitch_sd_st).toLowerCase()}`, c("expression")?.detail || `Pitch spread ${f.pitch_sd_st} semitones.`)}
+      ${res.level_guess ? `<div><dt>Tool's guess: ${LEVEL_TEXT[res.level_guess]}</dt><dd>${res.source === "model" ? "From the trained model." : "From starting rules, so treat it as a hint."}</dd></div>` : ""}
+      ${f.accuracy != null ? item("accuracy", `Accuracy: ${pct(f.accuracy)} (${f.words_correct}/${f.words_total} words)`,
+          (c("accuracy") ? esc(c("accuracy")) + " " : "") + (f.misread?.length ? `Misread or skipped: ${misreadList(f, rec.passageId)}` : "No misread words.")) : ""}
+      ${f.stuck_pauses != null ? item("stuck", `Got stuck: ${f.stuck_pauses} time${f.stuck_pauses === 1 ? "" : "s"}`,
+          f.stuck_words?.length ? `Before: ${esc([...new Set(f.stuck_words)].join(", "))}` : "Never stopped on a word.") : ""}
+      ${f.phrasing != null ? item("phrasing", `Phrasing: ${pct(f.phrasing)} of pauses at punctuation`,
+          esc(c("phrasing") || `${f.choppy_pauses} short mid-phrase pauses.`)) : ""}
+      ${item("pauses", `Long pauses: ${f.long_pauses}`, esc(c("pauses") || `Longest ${f.longest_pause}s. ${Math.round(f.pause_ratio * 100)}% of reading time silent.`))}
+      ${item("pace", `Pace: ${round(f.wcpm ?? f.wpm)} ${f.wcpm != null ? "words correct" : "words"}/min`, esc(c("pace") || "Within the usual range."))}
+      ${item("expression", `Expression: ${exprWord(f.pitch_sd_st).toLowerCase()}`, esc(c("expression") || `Pitch spread ${f.pitch_sd_st} semitones.`))}
     </dl>` : ""}
     <fieldset>
-      <legend>After listening, does this student need reading support?</legend>
-      <label class="radio"><input type="radio" name="lbl" value="1" ${rec.teacherLabel === 1 ? "checked" : ""}>Yes, needs support</label>
-      <label class="radio"><input type="radio" name="lbl" value="0" ${rec.teacherLabel === 0 ? "checked" : ""}>No, reads fine</label>
-      <textarea id="tnote" aria-label="Note" placeholder="Note (optional)">${esc(rec.teacherNote || "")}</textarea>
-      <div style="display:flex;align-items:center;gap:12px;margin-top:6px">
-        <button class="btn primary" id="saveCheck">Save check</button><span class="saved" id="savedMsg" role="status"></span>
+      <legend>Your verdict after listening</legend>
+      ${["good", "intermediate", "poor"].map((l) => `<label class="radio"><input type="radio" name="lvl" value="${l}" ${rv?.level === l ? "checked" : ""}>${LEVEL_TEXT[l]}</label>`).join("")}
+      <textarea id="tnote" aria-label="Comment for the student" placeholder="Comment for the student (they will see this)">${esc(rv?.note || "")}</textarea>
+      <div style="display:flex;align-items:center;gap:12px;margin-top:6px;flex-wrap:wrap">
+        <button class="btn primary" id="approve">${rv ? "Update released result" : "Approve and release"}</button>
+        <span class="saved" id="savedMsg" role="status">${rv ? `Released ${fmtDate(rv.approvedAt)}` : "Student sees “Pending” until you release."}</span>
       </div>
     </fieldset>`;
+  bindAvatarFallbacks(panel);
 
   panel.querySelectorAll("[data-r]").forEach((b) => (b.onclick = () => { dash.reading = Number(b.dataset.r); drawPanel(row); }));
-  $("#saveCheck").onclick = async () => {
-    const v = panel.querySelector("input[name=lbl]:checked");
-    if (!v) { $("#savedMsg").textContent = "Choose Yes or No first."; return; }
-    $("#saveCheck").disabled = true;
+  $("#reanalyse")?.addEventListener("click", async (e) => {
+    e.target.disabled = true; e.target.textContent = "Analysing… (up to a minute)";
+    try { await store.requestAnalysis(rec.id); await loadDash(); }
+    catch (err) { e.target.textContent = `Failed: ${err.message}`; e.target.disabled = false; }
+  });
+  $("#approve").onclick = async () => {
+    const v = panel.querySelector("input[name=lvl]:checked");
+    if (!v) { $("#savedMsg").textContent = "Choose Good, Intermediate or Poor first."; return; }
+    $("#approve").disabled = true;
     try {
-      await store.saveCheck(rec.id, Number(v.value), $("#tnote").value.trim());
-      rec.teacherLabel = Number(v.value); rec.teacherNote = $("#tnote").value.trim();
-      $("#savedMsg").textContent = "Saved";
-      setTimeout(drawDash, 700);
+      const review = { level: v.value, note: $("#tnote").value.trim(), numbers: releasedNumbers(f) };
+      await store.approve(rec.id, review);
+      rec.review = { ...review, approvedAt: Date.now() };
+      $("#savedMsg").textContent = "Released to the student.";
+      setTimeout(drawDash, 800);
     } catch (e) { $("#savedMsg").textContent = `Not saved: ${e.message}`; }
-    finally { $("#saveCheck").disabled = false; }
+    finally { $("#approve").disabled = false; }
   };
 
   try {
@@ -478,7 +630,7 @@ async function drawPanel(row) {
     $("#player").src = url;
     drawWaveform($("#pwave"), url, f?.pause_segments || []);
   } catch {
-    $("#player").replaceWith(Object.assign(document.createElement("p"), { className: "note", textContent: "Audio not available." }));
+    $("#player")?.replaceWith(Object.assign(document.createElement("p"), { className: "note", textContent: "Audio not available." }));
   }
 }
 
@@ -508,16 +660,17 @@ async function drawWaveform(canvas, url, pauses) {
 }
 
 function downloadCsv() {
-  const cols = ["student_id", "class", "roll", "passage_id", "week", "read_number", "wpm", "pause_ratio", "long_pauses",
-                "longest_pause", "pitch_sd_st", "tool_status", "teacher_label", "teacher_note"];
+  const F = ["wpm", "pause_ratio", "long_pauses", "longest_pause", "pitch_sd_st", "accuracy", "wcpm", "skipped",
+             "substituted", "repetitions", "phrasing", "choppy_pauses", "stuck_pauses", "run_on_stops"];
+  const cols = ["student_id", "class", "roll", "passage_id", "week", "read_number", ...F, "tool_status", "tool_level", "teacher_level", "teacher_note"];
   const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const lines = [cols.join(",")].concat(dash.recs.map((r) => [
     r.studentId, r.className, r.roll, r.passageId, r.week, r.readNumber,
-    r.features?.wpm, r.features?.pause_ratio, r.features?.long_pauses, r.features?.longest_pause, r.features?.pitch_sd_st,
-    r.result?.status, r.teacherLabel, r.teacherNote].map(q).join(",")));
+    ...F.map((k) => r.analysis?.features?.[k]),
+    r.analysis?.result?.status, r.analysis?.result?.level_guess, r.review?.level, r.review?.note].map(q).join(",")));
   const a = Object.assign(document.createElement("a"), {
     href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })),
-    download: `readaloud_${dash.className}_${dash.week}.csv`,
+    download: `readaloud_${dash.className}_${dash.passageId}_${dash.week}.csv`,
   });
   a.click();
 }
@@ -527,22 +680,21 @@ async function uploadFiles(files) {
   const note = $("#uploadNote");
   note.hidden = false;
   const byId = new Map(dash.students.map((s) => [s.studentId.toLowerCase(), s]));
-  let ok = 0; const skipped = [];
+  let ok = 0; const skipped = []; const added = [];
   for (const [i, file] of files.entries()) {
-    note.textContent = `Analysing ${i + 1} of ${files.length}: ${file.name}…`;
+    note.textContent = `Saving ${i + 1} of ${files.length}: ${file.name}…`;
     const m = file.name.match(/^(.+?)[_ -]([12])\.[^.]+$/) || file.name.match(/^(.+?)\.[^.]+$/);
     const student = m && byId.get(m[1].toLowerCase());
     if (!student) { skipped.push(file.name); continue; }
-    const readNumber = Number(m[2] || 1);
-    let analysis;
-    try { analysis = await api.analyze(file, file.name, dash.passageId); }
-    catch (e) { analysis = failedAnalysis(`Could not analyse: ${e.message}`); }
     try {
       const fit = await fitAudio(file, file.name, (file.name.split(".").pop() || "webm").toLowerCase());
-      await store.addRecording({ ...fit, owner: student,
-                                 passageId: dash.passageId, week: dash.week, readNumber, analysis });
+      added.push(await store.addRecording({ ...fit, owner: student, passageId: dash.passageId, week: dash.week, readNumber: Number(m[2] || 1) }));
       ok++;
     } catch (e) { skipped.push(`${file.name} (${e.message})`); }
+  }
+  for (const [i, id] of added.entries()) {
+    note.textContent = `Analysing ${i + 1} of ${added.length}…`;
+    try { await store.requestAnalysis(id); } catch { /* shown as "Failed" with an Analyse now button */ }
   }
   note.textContent = `Added ${ok} recording${ok === 1 ? "" : "s"}.` +
     (skipped.length ? ` Skipped ${skipped.length}: ${skipped.join(", ")}. Name files like DGI-2026-0147_1.mp3, using IDs from class ${dash.className}.` : "");
@@ -552,13 +704,13 @@ async function uploadFiles(files) {
 // ---------------------------------------------------------------------------
 // Start
 // ---------------------------------------------------------------------------
-$("#signout").onclick = async () => { recorderCleanup?.(); await store.signOut(); me = null; route(); };
+$("#signout").onclick = async () => { recorderCleanup?.(); await store.signOut(); me = null; studentTab = "read"; route(); };
 
 (async () => {
   try {
     store = await createStore();
   } catch (e) {
-    view.innerHTML = `<div class="read"><p class="error">Could not start: ${esc(e.message)}</p></div>`; return;
+    window.showFatal?.(`Could not start: ${e.message}`); return;
   }
   let first = true;
   store.onUser((user, err) => {

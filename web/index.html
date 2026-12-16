@@ -21,6 +21,27 @@
     </div>
   </header>
   <main id="view" aria-live="polite"></main>
-  <script type="module" src="app.js"></script>
+  <script>
+    // Show a readable message instead of a blank page if the app fails to start.
+    window.showFatal = function (msg) {
+      var v = document.getElementById("view");
+      if (v.dataset.fatal) return;
+      v.dataset.fatal = "1";
+      v.innerHTML = '<div class="fatal"><h1 class="title" style="font-size:28px">Something went wrong</h1>' +
+        '<p class="lead">The page could not start. Please tell your teacher, or send this message to the person who set it up:</p>' +
+        '<pre></pre></div>';
+      v.querySelector("pre").textContent = msg;
+    };
+    window.addEventListener("error", function (e) {
+      if (!document.getElementById("view").children.length) window.showFatal((e.message || "Error") + (e.filename ? "\n" + e.filename + ":" + e.lineno : ""));
+    });
+    window.addEventListener("unhandledrejection", function (e) {
+      if (!document.getElementById("view").children.length) window.showFatal(String(e.reason && e.reason.message || e.reason));
+    });
+    setTimeout(function () {
+      if (!document.getElementById("view").children.length) window.showFatal("The app did not load within 15 seconds. Check web/config.js for a typo, and that the browser can reach www.gstatic.com.");
+    }, 15000);
+  </script>
+  <script type="module" src="app.js" onerror="showFatal('Could not load app.js')"></script>
 </body>
 </html>

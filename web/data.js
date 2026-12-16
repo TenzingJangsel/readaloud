@@ -50,6 +50,7 @@ async function firebaseStore(fbConfig) {
   }
 
   const recs = F.collection(db, "recordings");
+  const photoCache = new Map();
   const snapToList = (snap) => snap.docs.map((d) => {
     const x = d.data();
     return { id: d.id, ...x, createdAt: x.createdAt?.toMillis?.() ?? Date.now() };
@@ -76,8 +77,10 @@ async function firebaseStore(fbConfig) {
     getToken: () => auth.currentUser?.getIdToken() ?? null,
 
     // Audio is stored in the database (free plan, no Storage bucket):
-    // audio/{id} holds the bytes, recordings/{id} holds everything else.
-    async addRecording({ blob, ext, owner, passageId, week, readNumber, analysis }) {
+    //   audio/{id}       the bytes (owner + teachers can read)
+    //   recordings/{id}  metadata + the teacher's released review (owner + teachers)
+    //   analysis/{id}    the tool's results, written by the server (teachers only)
+    async addRecording({ blob, ext, owner, passageId, week, readNumber }) {
       if (blob.size > MAX_AUDIO_BYTES) throw new Error("Recording is too large to save (over about 0.9 MB).");
       const ref = F.doc(recs);
       const bytes = F.Bytes.fromUint8Array(new Uint8Array(await blob.arrayBuffer()));
@@ -89,19 +92,36 @@ async function firebaseStore(fbConfig) {
         uid: owner.uid || null, studentId: owner.studentId, className: owner.className,
         roll: owner.roll || "", passageId, week, readNumber, audioPath: ref.id, ext,
         createdAt: F.serverTimestamp(), uploadedBy: auth.currentUser.uid,
-        features: analysis?.features ?? null, result: analysis?.result ?? null,
-        teacherLabel: null, teacherNote: "", checkedBy: null,
+        analysisStatus: "pending", review: null,
       });
       await batch.commit();
       return ref.id;
+    },
+    // Ask the server to analyse; it writes analysis/{id} itself. Students never get the result back.
+    async requestAnalysis(recId) {
+      const token = await auth.currentUser.getIdToken();
+      const r = await fetch(`${CONFIG.API_URL}/analyze-recording`, {
+        method: "POST", keepalive: true,
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ recording_id: recId }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `Analysis failed (${r.status}).`);
     },
     async listMine(uid, passageId, week) {
       const q = F.query(recs, F.where("uid", "==", uid), F.where("passageId", "==", passageId), F.where("week", "==", week));
       return snapToList(await F.getDocs(q)).sort((a, b) => a.createdAt - b.createdAt);
     },
-    async listClass(className, passageId, week) {
-      const q = F.query(recs, F.where("className", "==", className), F.where("passageId", "==", passageId), F.where("week", "==", week));
+    async listAllMine(uid) {
+      const q = F.query(recs, F.where("uid", "==", uid));
       return snapToList(await F.getDocs(q)).sort((a, b) => a.createdAt - b.createdAt);
+    },
+    // Teachers: recordings with the tool's analysis attached as rec.analysis
+    async listClass(className, passageId, week) {
+      const where = [F.where("className", "==", className), F.where("passageId", "==", passageId), F.where("week", "==", week)];
+      const [rs, an] = await Promise.all([
+        F.getDocs(F.query(recs, ...where)), F.getDocs(F.query(F.collection(db, "analysis"), ...where))]);
+      const byId = new Map(an.docs.map((d) => [d.id, d.data()]));
+      return snapToList(rs).map((r) => ({ ...r, analysis: byId.get(r.id) || null })).sort((a, b) => a.createdAt - b.createdAt);
     },
     async listStudents(className) {
       const q = F.query(F.collection(db, "users"), F.where("role", "==", "student"), F.where("className", "==", className));
@@ -118,9 +138,22 @@ async function firebaseStore(fbConfig) {
       const { data, contentType } = snap.data();
       return URL.createObjectURL(new Blob([data.toUint8Array()], { type: contentType }));
     },
-    async saveCheck(recId, label, note) {
+    // Teachers: photo thumbnails uploaded with scripts/upload_photos.py (cached for the session).
+    async loadPhotos(students) {
+      await Promise.all(students.filter((s) => s.hasPhoto && !photoCache.has(s.uid)).map(async (s) => {
+        try {
+          const snap = await F.getDoc(F.doc(db, "photos", s.uid));
+          if (snap.exists()) {
+            const { data, contentType } = snap.data();
+            photoCache.set(s.uid, URL.createObjectURL(new Blob([data.toUint8Array()], { type: contentType })));
+          }
+        } catch { /* fall back to link or initials */ }
+      }));
+      for (const s of students) s.photoSrc = photoCache.get(s.uid) || s.photoUrl || "";
+    },
+    async approve(recId, review) {
       await F.updateDoc(F.doc(db, "recordings", recId), {
-        teacherLabel: label, teacherNote: note, checkedBy: auth.currentUser.uid, checkedAt: F.serverTimestamp(),
+        review: { ...review, approvedBy: auth.currentUser.uid, approvedAt: Date.now() },
       });
     },
   };
@@ -136,6 +169,9 @@ const DEMO_USERS = [
   })),
 ];
 const DEMO_PASSWORD = "demo";
+
+// Students only ever see their recording and the teacher's released review.
+const hideAnalysis = ({ analysis, ...rest }) => rest;
 
 function demoStore() {
   const KEY = "readaloud.demo.recordings";
@@ -181,36 +217,53 @@ function demoStore() {
     async signOut() { sessionStorage.removeItem(SESSION); listener?.(null); },
     getToken: async () => null,
 
-    async addRecording({ blob, ext, owner, passageId, week, readNumber, analysis }) {
+    async addRecording({ blob, ext, owner, passageId, week, readNumber }) {
       const id = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       await blobOp("readwrite", (s) => s.put(blob, id));
       const list = read();
       list.push({ id, uid: owner.uid || null, studentId: owner.studentId, className: owner.className,
                   roll: owner.roll || "", passageId, week, readNumber, audioPath: id, ext,
-                  createdAt: Date.now(), features: analysis?.features ?? null, result: analysis?.result ?? null,
-                  teacherLabel: null, teacherNote: "", checkedBy: null });
+                  createdAt: Date.now(), analysisStatus: "pending", review: null, analysis: null });
       write(list);
       return id;
     },
-    async listMine(uid, passageId, week) {
-      return read().filter((r) => r.uid === uid && r.passageId === passageId && r.week === week);
+    // Demo: the browser sends the file to /analyze and keeps the result locally.
+    async requestAnalysis(recId) {
+      const rec = read().find((r) => r.id === recId);
+      const blob = await blobOp("readonly", (s) => s.get(recId));
+      const fd = new FormData();
+      fd.append("audio", blob, `reading.${rec.ext || "webm"}`);
+      fd.append("passage_id", rec.passageId);
+      const r = await fetch(`${CONFIG.API_URL}/analyze`, { method: "POST", body: fd });
+      const body = await r.json().catch(() => ({}));
+      const list = read(), x = list.find((y) => y.id === recId);
+      x.analysis = r.ok ? { features: body.features, result: body.result }
+                        : { features: null, result: { status: "unsure", concerns: [], quality: [body.detail || "Analysis failed."] } };
+      x.analysisStatus = r.ok ? "done" : "error";
+      write(list);
+      if (!r.ok) throw new Error(body.detail || "Analysis failed.");
     },
+    async listMine(uid, passageId, week) {
+      return read().filter((r) => r.uid === uid && r.passageId === passageId && r.week === week).map(hideAnalysis);
+    },
+    async listAllMine(uid) { return read().filter((r) => r.uid === uid).map(hideAnalysis); },
     async listClass(className, passageId, week) {
       return read().filter((r) => r.className === className && r.passageId === passageId && r.week === week);
     },
     async listStudents(className) {
       return DEMO_USERS.filter((u) => u.role === "student" && u.className === className)
-        .map((u) => ({ uid: u.id, studentId: u.id, className: u.className, roll: u.roll }));
+        .map((u) => ({ uid: u.id, studentId: u.id, className: u.className, roll: u.roll, photoUrl: u.photoUrl || "" }));
     },
+    async loadPhotos(students) { for (const s of students) s.photoSrc = s.photoUrl || ""; },
     async listClasses() { return [...new Set(DEMO_USERS.filter((u) => u.className).map((u) => u.className))]; },
     async audioUrl(rec) {
       const blob = await blobOp("readonly", (s) => s.get(rec.audioPath));
       return blob ? URL.createObjectURL(blob) : null;
     },
-    async saveCheck(recId, label, note) {
+    async approve(recId, review) {
       const list = read();
       const r = list.find((x) => x.id === recId);
-      if (r) { r.teacherLabel = label; r.teacherNote = note; r.checkedBy = "demo"; }
+      if (r) r.review = { ...review, approvedBy: "demo", approvedAt: Date.now() };
       write(list);
     },
   };

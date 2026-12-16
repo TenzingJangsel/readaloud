@@ -1,0 +1,11 @@
+# never commit these
+*service-account*.json
+*-firebase-adminsdk-*.json
+accounts.csv
+__pycache__/
+.pytest_cache/
+photos/
+key.json
+*.joblib.bak
+firestore-debug.log
+*-debug.log

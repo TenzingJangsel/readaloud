@@ -13,6 +13,18 @@ firebase/   security rules for Firestore
 scripts/    create_accounts.py: makes student/teacher logins from a CSV
 ```
 
+## What's in this version
+
+- **Results stay hidden until a teacher releases them.** The analysis server saves results in a
+  teacher-only `analysis` collection. Students see "Pending" until a teacher picks
+  Good / Intermediate / Poor, writes a comment and clicks **Approve and release**.
+- **Students get a "My results" tab** with their level, the teacher's comment, averages, a trend
+  chart over time, and playback of their own recordings.
+- **Word accuracy (optional, Groq Whisper)** lines up what was said against the passage to give
+  accuracy, words correct per minute, misread words and phrasing. It also tells apart *getting stuck*
+  (a long pause, or one before a misread or hard word) from *choppy phrasing* (short pauses mid-phrase).
+- **Student photos** for teachers while grading (`scripts/upload_photos.py`). This is off until you upload photos; without them the app shows initials.
+
 ## 1. Try it on your laptop (demo mode, about 5 minutes)
 
 Needs Python 3.11+ and ffmpeg (`brew install ffmpeg` / `winget install ffmpeg`).
@@ -39,6 +51,7 @@ Demo logins: students `DGI-2026-0147` … `DGI-2026-0174`, teacher `T-001`, pass
    - A Firestore database (asia-south1).
    - The web config is already in `web/config.js`.
    - In **Firestore → Rules**, replace everything with the contents of `firebase/firestore.rules` and click **Publish**.
+     Do this again whenever this file changes, including for this version.
 2. **GitHub:** Create a repository and upload the contents of this folder. `.gitignore` keeps keys out.
 3. **Render, analysis service** (render.com → New → Web Service → your repo):
    - Root Directory: `service`
@@ -52,10 +65,17 @@ Demo logins: students `DGI-2026-0147` … `DGI-2026-0174`, teacher `T-001`, pass
    - Publish Directory: `.`
    - It redeploys whenever you commit.
 5. **Accounts:**
-   - Fill in a CSV like `scripts/accounts.example.csv`.
+   - Fill in a CSV like `scripts/accounts.example.csv`. In Numbers use File → Export To → CSV.
    - Download a key from Firebase → Project settings → Service accounts → Generate new private key. Keep it secret and never upload it.
-   - Run `pip install firebase-admin && python scripts/create_accounts.py accounts.csv key.json`.
-6. **Consent:** Get school and parent permission before recording students, and decide how long recordings are kept.
+   - Run `pip install firebase-admin pillow && python scripts/create_accounts.py accounts.csv key.json`.
+6. **Let the server save results** (needed for hidden results). In Render, go to the API service → Environment and add:
+   - `FIREBASE_SERVICE_ACCOUNT` = the **entire contents** of `key.json`. Open it in a text editor, copy everything and paste.
+   - `GROQ_API_KEY` = your Groq key from console.groq.com (optional; turns on word accuracy). Student audio is then sent
+     to Groq for transcription, so mention it in the consent form.
+7. **Photos (later, optional):** Put photos in a folder named by student ID (`DGI-2026-0147.jpg` …), then run
+   `python scripts/upload_photos.py photos key.json`. Links to Google Sites images will **not** work: Google blocks
+   them from showing on other websites.
+8. **Consent:** Get school and parent permission before recording students, and decide how long recordings are kept.
 
 The free service sleeps after 15 minutes without use, so the first analysis after a break takes about a minute.
 It analyses one recording at a time, so if a whole class submits together, students may wait a little longer.
@@ -66,9 +86,9 @@ It analyses one recording at a time, so if a whole class submits together, stude
 Until teachers have checked enough recordings, results come from simple starting rules in
 `service/thresholds.json`. On your first 9 recordings they agreed with the teachers 5 times out of 9.
 
-1. Students record. Each teacher listens and answers "does this student need reading support?" in the dashboard.
+1. Students record. Teachers listen, choose Good / Intermediate / Poor, and release.
 2. Click **Download CSV** for each class and put the files in one folder.
-3. Run `python training/train.py that_folder`. It shows how often the rules and the model agree with teachers, using leave-one-student-out testing.
+3. Run `python training/train.py that_folder`. It needs at least 3 checked recordings at each level, and shows how often the rules and the model agree with teachers, using leave-one-student-out testing.
 4. If the model does better, it is saved to `service/models/model.joblib`. Redeploy the service to use it. If it does worse, it is not saved.
 
 Tip: ask two teachers to check the same recordings and compare their answers. If they often disagree,
@@ -76,22 +96,23 @@ the model can't do better than that.
 
 ## What was tested
 
-- **Service:** Unit tests, plus all 9 real recordings as mp3 and as browser-style webm.
-- **Website, in demo mode in Chromium with a simulated microphone:**
-  - Sign-in, two readings with the break, the live waveform and saving.
-  - Teacher upload of a file, the dashboard tabs, the waveform with pauses and playback.
-  - Saving a teacher check, the CSV export and phone width.
-  - No console errors.
-- **Training script:** Run on the 9 labelled recordings.
-- **Firebase mode, against the local Firebase emulators:**
-  - Sign-in, saving and playback, and upload with automatic shrinking.
-  - The security rules: students can't read others' recordings or label themselves, and teachers can't change the analysis numbers.
-  - `create_accounts.py`.
-- **Not tested yet:** Your real Firebase project and the Docker build. Try 2–3 accounts before the pilot.
+- **Service:** Unit tests. Word alignment on simulated readers, and on the 9 real recordings using a local Whisper model.
+- **Live mode, against the Firebase emulators, with a stand-in for Groq, in Chromium with a simulated microphone:**
+  - A student records, sees "Pending", and can't read results, approve themselves, or get results from the server.
+  - The server analyses and saves to the teacher-only collection.
+  - The teacher sees the photo, accuracy, misread words and the stuck/phrasing split, and releases Reading 1 and Reading 2.
+  - The student then sees the levels, comments, averages, trend chart and their own audio.
+  - Photo upload works, and a broken photo link falls back to initials.
+  - The page fits a phone screen.
+- **Demo mode:** The full record → approve → results flow.
+- **Training script:** 3-level training and model loading, tested on made-up data (mechanics only).
+- **Not tested here:** Your real Firebase project, real Groq (only a stand-in with the same response format), and the Docker build.
 
 ## Known limits
+
+- Whisper "tidies up" speech, so it can miss some misreadings and repetitions, and it can mishear accented words as errors.
+  Treat accuracy as a guide and listen before deciding.
 
 - Each recording must fit in one database document (about 0.9 MB). Browser recordings are about 0.25 MB per minute. Larger uploads are shrunk by the service automatically.
 
 - Pace assumes the student reads the whole passage. A recording much shorter than expected is marked "Unsure".
-- Students' browsers send the analysis result along with the recording. That is fine for a school pilot. A stricter version would have the service write results itself.

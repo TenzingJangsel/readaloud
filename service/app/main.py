@@ -1,21 +1,32 @@
 """Read-Aloud Assessment analysis service.
 
-POST /analyze  (multipart: audio file + passage_id)  -> features + result
-GET  /passages                                       -> passage list with word counts
+GET  /passages                 passage list with word counts
 GET  /health
+POST /analyze-recording        {recording_id}: (live mode) reads the audio from
+                               Firestore, writes teacher-only results to
+                               analysis/{id}, returns only {"status": ...}.
+                               Students never receive their results this way.
+POST /analyze                  multipart audio + passage_id -> full result.
+                               Demo mode; in live mode teachers only.
+POST /compress                 shrink a recording to fit in a database document
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
-import tempfile
-
 import subprocess
+import tempfile
+import threading
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from pydantic import BaseModel
 
+from . import firestore_rest as fs
+from . import transcribe
+from .align import word_features
 from .extract import extract_from_file
 from .scoring import score
 
@@ -26,34 +37,64 @@ for p in PASSAGES:
 PASSAGE_BY_ID = {p["id"]: p for p in PASSAGES}
 
 MAX_BYTES = 15 * 1024 * 1024
-# Set FIREBASE_PROJECT_ID to require a signed-in Firebase user on /analyze.
 FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID", "").strip()
+AUTH_EMULATOR = os.environ.get("FIREBASE_AUTH_EMULATOR_HOST", "").strip()
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+
+# One analysis at a time keeps memory under the free server's 512 MB.
+_analysis_lock = threading.Lock()
 
 app = FastAPI(title="Read-Aloud Assessment")
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
                    allow_methods=["GET", "POST"], allow_headers=["*"])
 
 
-def _check_user(authorization: str | None) -> None:
+def _claims(authorization: str | None) -> dict | None:
+    """Verified Firebase sign-in, or None when the service runs without Firebase (demo)."""
     if not FIREBASE_PROJECT_ID:
-        return
+        return None
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "Sign in first.")
-    from google.auth.transport import requests as g_requests
-    from google.oauth2 import id_token
+    token = authorization[7:]
     try:
-        claims = id_token.verify_firebase_token(
-            authorization[7:], g_requests.Request(), audience=FIREBASE_PROJECT_ID)
+        if AUTH_EMULATOR:   # local testing: emulator tokens are unsigned
+            payload = token.split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        else:
+            from google.auth.transport import requests as g_requests
+            from google.oauth2 import id_token
+            claims = id_token.verify_firebase_token(token, g_requests.Request(), audience=FIREBASE_PROJECT_ID)
     except Exception:
         raise HTTPException(401, "Sign-in expired. Please sign in again.")
     if not claims:
         raise HTTPException(401, "Sign in first.")
+    return claims
+
+
+def _analyze_path(path: str, passage: dict) -> dict:
+    with _analysis_lock:
+        features = extract_from_file(path, passage["word_count"])
+        asr_error = None
+        if transcribe.enabled():
+            try:
+                features.update(word_features(passage["paragraphs"], transcribe.transcribe_words(path)))
+            except Exception as e:      # keep the acoustic result if recognition fails
+                asr_error = str(e)
+        result = score(features)
+        if asr_error:
+            result["quality"].append(f"Word accuracy unavailable: {asr_error}")
+        return {"features": features, "result": result}
+
+
+def _tmp_from_bytes(data: bytes, suffix: str) -> str:
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(data)
+        return tmp.name
 
 
 @app.get("/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "word_accuracy": transcribe.enabled(), "live": fs.enabled()}
 
 
 @app.get("/passages")
@@ -61,25 +102,64 @@ def passages():
     return PASSAGES
 
 
+class RecordingRequest(BaseModel):
+    recording_id: str
+
+
+@app.post("/analyze-recording")
+def analyze_recording(req: RecordingRequest, authorization: str | None = Header(default=None)):
+    if not fs.enabled():
+        raise HTTPException(503, "Server is not connected to the database (set FIREBASE_SERVICE_ACCOUNT).")
+    claims = _claims(authorization) or {}
+    rid = req.recording_id
+    if not rid.replace("-", "").replace("_", "").isalnum():
+        raise HTTPException(400, "Bad recording id.")
+    rec = fs.get(f"recordings/{rid}")
+    if not rec:
+        raise HTTPException(404, "Recording not found.")
+    uid = claims.get("user_id") or claims.get("sub")
+    if claims.get("role") != "teacher" and rec.get("uid") != uid:
+        raise HTTPException(403, "Not your recording.")
+    passage = PASSAGE_BY_ID.get(rec.get("passageId"))
+    audio = fs.get(f"audio/{rid}")
+    if not passage or not audio or not audio.get("data"):
+        raise HTTPException(422, "Recording has no audio or an unknown passage.")
+
+    path = _tmp_from_bytes(audio["data"], "." + (rec.get("ext") or "webm"))
+    meta = {k: rec.get(k) for k in ("uid", "studentId", "className", "passageId", "week", "readNumber")}
+    try:
+        out = _analyze_path(path, passage)
+        if not fs.get(f"recordings/{rid}"):          # deleted while we were analysing
+            return {"status": "gone"}
+        fs.set_doc(f"analysis/{rid}", {**meta, **out, "analyzedAt": fs.now()})
+        fs.update(f"recordings/{rid}", {"analysisStatus": "done"})
+        return {"status": "done"}
+    except ValueError as e:
+        fs.set_doc(f"analysis/{rid}", {**meta, "features": None, "error": str(e), "analyzedAt": fs.now(),
+                                       "result": {"status": "unsure", "concerns": [], "quality": [str(e)]}})
+        fs.update(f"recordings/{rid}", {"analysisStatus": "error"})
+        return {"status": "error"}
+    finally:
+        os.remove(path)
+
+
 @app.post("/analyze")
-async def analyze(audio: UploadFile = File(...), passage_id: str = Form(...),
-                  authorization: str | None = Header(default=None)):
-    _check_user(authorization)
+def analyze(audio: UploadFile = File(...), passage_id: str = Form(...),
+            authorization: str | None = Header(default=None)):
+    claims = _claims(authorization)
+    if claims is not None and claims.get("role") != "teacher":
+        raise HTTPException(403, "Results are released by your teacher.")
     passage = PASSAGE_BY_ID.get(passage_id)
     if not passage:
         raise HTTPException(400, "Unknown passage.")
-    data = await audio.read()
+    data = audio.file.read()
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "Recording is too large (15 MB max).")
     if not data:
         raise HTTPException(400, "Empty recording.")
-
-    suffix = os.path.splitext(audio.filename or "")[1] or ".webm"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(data)
-        path = tmp.name
+    path = _tmp_from_bytes(data, os.path.splitext(audio.filename or "")[1] or ".webm")
     try:
-        features = extract_from_file(path, passage["word_count"])
+        return {"passage_id": passage_id, **_analyze_path(path, passage)}
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:
@@ -87,14 +167,12 @@ async def analyze(audio: UploadFile = File(...), passage_id: str = Form(...),
     finally:
         os.remove(path)
 
-    return {"passage_id": passage_id, "features": features, "result": score(features)}
-
 
 @app.post("/compress")
-async def compress(audio: UploadFile = File(...), authorization: str | None = Header(default=None)):
+def compress(audio: UploadFile = File(...), authorization: str | None = Header(default=None)):
     """Shrink a recording (mono Opus, 24 kbps) so it fits in a database document."""
-    _check_user(authorization)
-    data = await audio.read()
+    _claims(authorization)
+    data = audio.file.read()
     if not data or len(data) > MAX_BYTES:
         raise HTTPException(400, "Empty or too large recording.")
     suffix = os.path.splitext(audio.filename or "")[1] or ".webm"

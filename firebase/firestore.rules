@@ -3,6 +3,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
     function isTeacher() { return signedIn() && request.auth.token.role == 'teacher'; }
+    function isOwner(data) { return signedIn() && data.uid == request.auth.uid; }
 
     // Accounts are created only by scripts/create_accounts.py (admin).
     match /users/{uid} {
@@ -10,30 +11,40 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Recording metadata + the teacher's released review.
     match /recordings/{id} {
-      // Students see only their own recordings; teachers see all.
-      allow read: if isTeacher() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow read: if isTeacher() || isOwner(resource.data);
 
-      // Students can only add recordings for themselves, unchecked.
+      // Students add only their own, unanalysed, unreviewed recordings.
       allow create: if isTeacher() || (
-        signedIn()
-        && request.resource.data.uid == request.auth.uid
+        isOwner(request.resource.data)
         && request.resource.data.studentId == request.auth.token.studentId
         && request.resource.data.className == request.auth.token.className
-        && request.resource.data.teacherLabel == null);
+        && request.resource.data.analysisStatus == 'pending'
+        && request.resource.data.review == null);
 
-      // Teachers can only change the teacher-check fields.
+      // Teachers can only set the review (level, comment, released numbers).
       allow update: if isTeacher()
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['teacherLabel', 'teacherNote', 'checkedBy', 'checkedAt']);
-
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['review']);
       allow delete: if false;
+    }
+
+    // The tool's results. Written only by the analysis server; never visible to students.
+    match /analysis/{id} {
+      allow read: if isTeacher();
+      allow write: if false;
+    }
+
+    // Student photo thumbnails (scripts/upload_photos.py). Teachers only.
+    match /photos/{uid} {
+      allow read: if isTeacher();
+      allow write: if false;
     }
 
     // Audio bytes, one document per recording (same id as in /recordings).
     match /audio/{id} {
-      allow read: if isTeacher() || (signedIn() && resource.data.uid == request.auth.uid);
-      allow create: if isTeacher() || (signedIn() && request.resource.data.uid == request.auth.uid);
+      allow read: if isTeacher() || isOwner(resource.data);
+      allow create: if isTeacher() || isOwner(request.resource.data);
       allow update, delete: if false;
     }
   }

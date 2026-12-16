@@ -4,6 +4,11 @@
   "long_pauses": 4,
   "pause_ratio": 0.25,
   "flat_pitch_sd_st": 1.7,
+  "accuracy_frustration": 0.90,
+  "accuracy_independent": 0.95,
+  "stuck_pauses": 3,
+  "choppy_pauses": 5,
+  "min_phrasing": 0.5,
   "min_pause_ratio": 0.03,
   "max_plausible_wpm": 220,
   "borderline_margin": 0.05
