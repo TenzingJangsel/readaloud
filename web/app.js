@@ -451,7 +451,7 @@ async function renderMyResults(mode = "results") {
       <div class="stat"><span class="note">${hasAcc ? "Avg. words correct / min" : "Avg. words / min"}</span><strong>${round(hasAcc ? avg("wcpm") : avg("wpm"))}</strong></div>
       ${hasAcc ? `<div class="stat"><span class="note">Avg. accuracy</span><strong>${pct(avg("accuracy"))}</strong></div>` : ""}
       <div class="stat"><span class="note">Avg. long pauses</span><strong>${avg("long_pauses") == null ? "–" : avg("long_pauses").toFixed(1)}</strong></div>
-      <div class="stat"><span class="note">Expression</span><strong>${exprWord(avg("pitch_sd_st"))}</strong></div>
+      <div class="stat"><span class="note">Expression</span><strong class="word">${exprWord(avg("pitch_sd_st"))}</strong></div>
     </div>` : "";
 
   const progress = progressSection(approved.map((r) => ({
@@ -511,7 +511,7 @@ async function renderMyResults(mode = "results") {
 
 // Overall progress: every checked reading combined. Weeks are averaged into one point each,
 // so the charts show the trend over time however many readings a student records.
-function progressSection(points, { paceTitle, empty }) {
+function progressSection(points, { paceTitle, empty, compact = false }) {
   const mean = (v) => { v = v.filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   const weeks = [];
   for (const p of points) {
@@ -534,15 +534,18 @@ function progressSection(points, { paceTitle, empty }) {
     <div class="stats">
       <div class="stat"><span class="note">Readings checked</span><strong>${points.length}</strong><span class="note">over ${wk.length} week${wk.length === 1 ? "" : "s"}</span></div>
       <div class="stat"><span class="note">Average level</span><strong>${one(mean(levels))}/5</strong><span class="note">best ${Math.max(...levels)}/5</span></div>
-      ${wk.length > 1 ? `<div class="stat"><span class="note">Level, first week → now</span><strong>${delta(first.level, last.level, one)}</strong><span class="note">${one(first.level)} → ${one(last.level)}</span></div>
-      <div class="stat"><span class="note">${esc(paceTitle)}, first week → now</span><strong>${delta(first.pace, last.pace, (d) => Math.round(d))}</strong><span class="note">${round(first.pace)} → ${round(last.pace)}</span></div>
-      ${acc ? `<div class="stat"><span class="note">Accuracy, first week → now</span><strong>${delta(first.accuracy, last.accuracy, (d) => `${Math.round(d * 100)}%`)}</strong><span class="note">${pct(first.accuracy)} → ${pct(last.accuracy)}</span></div>` : ""}` : ""}
-    </div>` : "";
+    </div>
+    ${wk.length > 1 ? `<p class="note" style="margin:4px 0 0">Change from the first week (${esc(first.label)}) to now (${esc(last.label)}):</p>
+    <div class="stats">
+      <div class="stat"><span class="note">Level</span><strong>${delta(first.level, last.level, one)}</strong><span class="note">${one(first.level)} → ${one(last.level)}</span></div>
+      <div class="stat"><span class="note">${esc(paceTitle)}</span><strong>${delta(first.pace, last.pace, (d) => Math.round(d))}</strong><span class="note">${round(first.pace)} → ${round(last.pace)}</span></div>
+      ${acc ? `<div class="stat"><span class="note">Accuracy</span><strong>${delta(first.accuracy, last.accuracy, (d) => `${Math.round(d * 100)}%`)}</strong><span class="note">${pct(first.accuracy)} → ${pct(last.accuracy)}</span></div>` : ""}
+    </div>` : ""}` : "";
   const charts = wk.length > 1 ? `
     <div class="charts">
-      ${trendChart(wk.map((w) => ({ y: w.level, label: `${w.label} (${w.n})` })), "Average level per week (1–5)", { lo: 1, hi: 5, step: 1 })}
-      ${trendChart(wk.map((w) => ({ y: w.pace, label: `${w.label} (${w.n})` })), `${paceTitle}, weekly average`)}
-      ${acc ? trendChart(wk.map((w) => ({ y: w.accuracy == null ? null : w.accuracy * 100, label: `${w.label} (${w.n})` })), "Accuracy (%), weekly average", { lo: 0, hi: 100, step: 25 }) : ""}
+      ${trendChart(wk.map((w) => ({ y: w.level, label: `${w.label} (${w.n})` })), "Average level per week (1–5)", { lo: 1, hi: 5, step: 1, compact })}
+      ${trendChart(wk.map((w) => ({ y: w.pace, label: `${w.label} (${w.n})` })), `${paceTitle}, weekly average`, { compact })}
+      ${acc ? trendChart(wk.map((w) => ({ y: w.accuracy == null ? null : w.accuracy * 100, label: `${w.label} (${w.n})` })), "Accuracy (%), weekly average", { lo: 0, hi: 100, step: 25, compact }) : ""}
     </div>` : `<p class="note" style="margin:0">${esc(points.length ? "Charts appear once there are checked readings from at least two different weeks." : empty)}</p>`;
   return `<section class="progress"><h2 class="section-title">Overall progress</h2>${summary}${charts}</section>`;
 }
@@ -563,7 +566,9 @@ function bindDeleteButtons(root, findRec, onDone) {
 
 // Single-series line chart: one hue, 2px line, 8px dots with hover labels, light grid.
 function trendChart(points, yTitle, opts = {}) {
-  const W = 680, H = 180, L = 40, R = 16, T = 18, B = 28;
+  // compact: drawn for a narrow panel so the text stays readable when it fits ~300 px
+  const [W, H, L] = opts.compact ? [340, 170, 34] : [680, 180, 40];
+  const R = 16, T = 18, B = 28;
   points = points.filter((p) => p.y != null);
   const ys = points.map((p) => p.y);
   if (ys.length < 2) return "";
@@ -674,6 +679,7 @@ async function renderDashboard() {
 }
 
 async function loadDash() {
+  if (!$("#dEyebrow")) return;
   $("#dEyebrow").textContent = `Class ${dash.className} · ${weekLabel(dash.week)}`;
   $("#dTitle").textContent = passageTitle(dash.passageId);
   try {
@@ -681,7 +687,8 @@ async function loadDash() {
       store.listClass(dash.className, dash.passageId, dash.week), store.listStudents(dash.className)]);
     await store.loadPhotos(dash.students);
   } catch (e) {
-    $("#table").innerHTML = `<p class="error">${esc(e.message)}</p>`; return;
+    if ($("#table")) $("#table").innerHTML = `<p class="error">${esc(e.message)}</p>`;
+    return;
   }
   drawDash();
 }
@@ -703,6 +710,7 @@ function studentRows() {
 }
 
 function drawDash() {
+  if (!$("#table")) return;           // the teacher switched pages while data was loading
   const rows = studentRows();
   const read = rows.filter((r) => r.main);
   const toCheck = read.filter((r) => !r.approved), approved = read.filter((r) => r.approved);
@@ -931,7 +939,7 @@ async function renderAnalysis() {
     const r = rows.find((x) => x.student.studentId === sid);
     $("#anaPanel").innerHTML = `<h2>${esc(sid)}</h2>` + progressSection(r.reads.map((x) => ({ week: x.week, level: x.analysis.result.tier,
       pace: x.analysis.features?.wcpm ?? x.analysis.features?.wpm ?? null, accuracy: x.analysis.features?.accuracy ?? null })),
-      { paceTitle: "Words correct / min", empty: "No analysed readings yet." });
+      { paceTitle: "Words correct / min", empty: "No analysed readings yet.", compact: true });
   };
   view.querySelectorAll("tr[data-sid]").forEach((tr) => {
     tr.onclick = () => show(tr.dataset.sid);
@@ -976,7 +984,7 @@ async function loadHistory(studentId) {
   const pts = recs.filter((r) => r.analysis?.result?.tier).map((r) => ({
     week: r.week, level: r.analysis.result.tier,
     pace: r.analysis.features?.wcpm ?? r.analysis.features?.wpm ?? null, accuracy: r.analysis.features?.accuracy ?? null }));
-  box.innerHTML = progressSection(pts, { paceTitle: "Words correct / min", empty: "No analysed readings yet." });
+  box.innerHTML = progressSection(pts, { paceTitle: "Words correct / min", empty: "No analysed readings yet.", compact: true });
 }
 
 async function drawWaveform(canvas, url, pauses, rec = {}) {

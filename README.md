@@ -84,10 +84,13 @@ Demo logins: students `DGI-2026-0147` … `DGI-2026-0174`, teacher `T-001`, pass
 7. **Google sign-in:** In Firebase → Authentication → **Sign-in method**, turn on **Google**. Under **Settings → Authorized domains**,
    add your website's address (e.g. `dgi-readaloud.onrender.com`). Then add teachers:
    `python scripts/add_teachers.py key.json dema.choden@academy.bt "pema.wangmo@academy.bt=Ms. Pema"`.
-8. **Photos (later, optional):** Put photos in a folder named by student ID (`DGI-2026-0147.jpg` …), then run
+8. **Demo data (optional):** `python scripts/seed_demo_data.py key.json` adds a fake class **DEMO** (6 students,
+   8 weeks of readings) so you can see the progress charts. Sign in as `DEMO-01` / `demo1234`. Remove it all with
+   `python scripts/seed_demo_data.py key.json --remove`.
+9. **Photos (later, optional):** Put photos in a folder named by student ID (`DGI-2026-0147.jpg` …), then run
    `python scripts/upload_photos.py photos key.json`. Links to Google Sites images will **not** work: Google blocks
    them from showing on other websites.
-9. **Consent:** Get school and parent permission before recording students, and decide how long recordings are kept.
+10. **Consent:** Get school and parent permission before recording students, and decide how long recordings are kept.
 
 The free service sleeps after 15 minutes without use, so the first analysis after a break takes about a minute.
 It analyses one recording at a time, so if a whole class submits together, students may wait a little longer.
