@@ -94,7 +94,13 @@ def _tmp_from_bytes(data: bytes, suffix: str) -> str:
 
 @app.get("/health")
 def health():
-    return {"ok": True, "word_accuracy": transcribe.enabled(), "live": fs.enabled()}
+    problem = fs.problem()
+    out = {"ok": True, "word_accuracy": transcribe.enabled(), "live": fs.enabled() and problem is None}
+    if problem:
+        out["live_problem"] = problem
+    if not transcribe.enabled():
+        out["word_accuracy_problem"] = "GROQ_API_KEY is not set."
+    return out
 
 
 @app.get("/passages")

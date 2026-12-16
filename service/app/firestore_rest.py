@@ -23,6 +23,31 @@ def enabled() -> bool:
     return bool(PROJECT and (EMULATOR or _SA))
 
 
+def problem() -> str | None:
+    """Plain-language reason the database link is off (never reveals the key)."""
+    if not PROJECT:
+        return "FIREBASE_PROJECT_ID is not set (it should be dgi-readaloud)."
+    if EMULATOR:
+        return None
+    if not _SA:
+        names = [k for k in os.environ if "FIREBASE" in k.upper() or "SERVICE" in k.upper()]
+        return ("FIREBASE_SERVICE_ACCOUNT is not set. Variables with similar names: "
+                + (", ".join(repr(n) for n in names) or "none") + ". Check spelling and spaces.")
+    try:
+        info = json.loads(_SA)
+    except ValueError:
+        return "FIREBASE_SERVICE_ACCOUNT is not valid JSON. Copy key.json again as one line and paste it."
+    if info.get("type") != "service_account" or "private_key" not in info:
+        return "FIREBASE_SERVICE_ACCOUNT is JSON but not a service-account key."
+    if info.get("project_id") != PROJECT:
+        return f"The key is for project {info.get('project_id')!r} but FIREBASE_PROJECT_ID is {PROJECT!r}."
+    try:
+        _headers()
+    except Exception as e:
+        return f"The key was rejected by Google: {type(e).__name__}."
+    return None
+
+
 def _base() -> str:
     host = f"http://{EMULATOR}" if EMULATOR else "https://firestore.googleapis.com"
     return f"{host}/v1/projects/{PROJECT}/databases/(default)/documents"
