@@ -13,6 +13,7 @@ POST /compress                 shrink a recording to fit in a database document
 from __future__ import annotations
 
 import base64
+import gc
 import json
 import os
 import subprocess
@@ -21,7 +22,7 @@ import threading
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from . import firestore_rest as fs
@@ -46,6 +47,20 @@ ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").spl
 _analysis_lock = threading.Lock()
 
 app = FastAPI(title="Read-Aloud Assessment")
+
+
+@app.middleware("http")
+async def errors_as_json(request, call_next):
+    """Unexpected errors become a readable JSON message. Registered before CORS, so CORS
+    wraps it and the browser can read the message instead of 'Failed to fetch'."""
+    try:
+        return await call_next(request)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JSONResponse({"detail": f"Server error: {type(e).__name__}: {e}"[:300]}, status_code=500)
+
+
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
                    allow_methods=["GET", "POST"], allow_headers=["*"])
 
@@ -105,16 +120,22 @@ def _analyze_path(path: str, passage: dict, trim: tuple | None = None) -> dict:
 def _analyze_whole(path: str, passage: dict) -> dict:
     with _analysis_lock:
         y = load_audio(path)
-        features = extract_features(y, passage["word_count"])
         words, asr_error = None, None
         if transcribe.enabled():
             try:
                 words = transcribe.transcribe_words(path)
-                features.update(word_features(passage["paragraphs"], words))
             except Exception as e:      # keep the acoustic result if recognition fails
                 asr_error = str(e)
-        features["model_inputs"] = model_inputs(y, passage["paragraphs"], words)
+        # One pitch pass (the 5-tier model's), reused for the expression measure: saves ~150 MB.
+        f0 = {}
+        inputs = model_inputs(y, passage["paragraphs"], words, keep_f0=f0)
+        features = extract_features(y, passage["word_count"], voiced_f0=f0.get("voiced"))
+        del y, f0
+        if words:
+            features.update(word_features(passage["paragraphs"], words))
+        features["model_inputs"] = inputs
         result = score(features)
+        gc.collect()
         if asr_error:
             result["quality"].append(f"Word accuracy unavailable: {asr_error}")
         return {"features": features, "result": result}
@@ -175,11 +196,12 @@ def analyze_recording(req: RecordingRequest, authorization: str | None = Header(
         fs.set_doc(f"analysis/{rid}", {**meta, **out, "analyzedAt": fs.now()})
         fs.update(f"recordings/{rid}", {"analysisStatus": "done"})
         return {"status": "done"}
-    except ValueError as e:
-        fs.set_doc(f"analysis/{rid}", {**meta, "features": None, "error": str(e), "analyzedAt": fs.now(),
-                                       "result": {"status": "unsure", "concerns": [], "quality": [str(e)]}})
+    except Exception as e:      # record the failure so the teacher sees why, and can retry
+        msg = str(e) if isinstance(e, ValueError) else f"Analysis failed ({type(e).__name__}). Try again."
+        fs.set_doc(f"analysis/{rid}", {**meta, "features": None, "error": msg, "analyzedAt": fs.now(),
+                                       "result": {"status": "unsure", "concerns": [], "quality": [msg]}})
         fs.update(f"recordings/{rid}", {"analysisStatus": "error"})
-        return {"status": "error"}
+        return {"status": "error", "detail": msg}
     finally:
         os.remove(path)
 

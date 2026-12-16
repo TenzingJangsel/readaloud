@@ -100,12 +100,19 @@ async function firebaseStore(fbConfig) {
     // Ask the server to analyse; it writes analysis/{id} itself. Students never get the result back.
     async requestAnalysis(recId) {
       const token = await auth.currentUser.getIdToken();
-      const r = await fetch(`${CONFIG.API_URL}/analyze-recording`, {
-        method: "POST", keepalive: true,
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ recording_id: recId }),
-      });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `Analysis failed (${r.status}).`);
+      let r;
+      try {
+        r = await fetch(`${CONFIG.API_URL}/analyze-recording`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ recording_id: recId }),
+        });
+      } catch {
+        throw new Error("Couldn't reach the analysis server. It may be waking up or restarting. Wait a minute and try again.");
+      }
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.detail || `Analysis failed (${r.status}).`);
+      if (body.status === "error") throw new Error(body.detail || "Analysis failed.");
     },
     async listMine(uid, passageId, week) {
       const q = F.query(recs, F.where("uid", "==", uid), F.where("passageId", "==", passageId), F.where("week", "==", week));

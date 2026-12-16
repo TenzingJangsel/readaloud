@@ -39,13 +39,16 @@ def passage_tokens(paragraphs: list[str]) -> list[tuple[str, bool]]:
     return tokens
 
 
-def acoustic(y_16k: np.ndarray, word_count: int) -> dict:
+def acoustic(y_16k: np.ndarray, word_count: int, keep_f0: dict | None = None) -> dict:
     y, _ = librosa.effects.trim(y_16k, top_db=TOP_DB)
     duration = float(librosa.get_duration(y=y, sr=TARGET_SR))
     if duration <= 0:
         raise ValueError("No speech detected in the recording.")
     f0, _, _ = librosa.pyin(y, fmin=librosa.note_to_hz("C2"), fmax=librosa.note_to_hz("C7"), sr=TARGET_SR)
     voiced = f0[~np.isnan(f0)]
+    del f0
+    if keep_f0 is not None:
+        keep_f0["voiced"] = voiced
     return {
         "duration": round(duration, 2),
         "wpm": round(word_count / duration * 60.0, 2),
@@ -89,9 +92,10 @@ def words_and_pauses(tokens: list[tuple[str, bool]], words: list[dict]) -> dict:
     }
 
 
-def model_inputs(y_16k: np.ndarray, paragraphs: list[str], words: list[dict] | None) -> dict:
+def model_inputs(y_16k: np.ndarray, paragraphs: list[str], words: list[dict] | None,
+                 keep_f0: dict | None = None) -> dict:
     tokens = passage_tokens(paragraphs)
-    out = acoustic(y_16k, len(tokens))
+    out = acoustic(y_16k, len(tokens), keep_f0)
     if words:
         out.update(words_and_pauses(tokens, words))
     return out

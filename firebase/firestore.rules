@@ -23,9 +23,11 @@ service cloud.firestore {
         && request.resource.data.analysisStatus == 'pending'
         && request.resource.data.review == null);
 
-      // Teachers can only set the review (level, comment, released numbers).
+      // Teachers can only approve: the review's level must be the level the assessment gave.
       allow update: if isTeacher()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['review']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['review'])
+        && request.resource.data.review.level
+             == get(/databases/$(database)/documents/analysis/$(id)).data.result.tier;
       allow delete: if false;
     }
 

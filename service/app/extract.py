@@ -50,7 +50,17 @@ def load_audio(path: str) -> np.ndarray:
     return y
 
 
-def extract_features(y: np.ndarray, passage_word_count: int) -> dict:
+def pitch_spread_st(voiced_f0: np.ndarray) -> float:
+    """Pitch spread in semitones, robust to octave errors."""
+    f0 = voiced_f0[~np.isnan(voiced_f0)]
+    if len(f0) <= 20:
+        return 0.0
+    st = 12 * np.log2(f0 / np.median(f0))
+    return float(np.std(st[np.abs(st) <= 12]))
+
+
+def extract_features(y: np.ndarray, passage_word_count: int, voiced_f0: np.ndarray | None = None) -> dict:
+    """voiced_f0: pitch values already computed elsewhere (saves a second, memory-heavy pitch pass)."""
     sr = SAMPLE_RATE
     total = len(y) / sr
     if total < 3.0:
@@ -70,17 +80,14 @@ def extract_features(y: np.ndarray, passage_word_count: int) -> dict:
     gaps = [g for g in gaps if g >= MIN_GAP_S]
     pause_time = float(sum(gaps))
 
-    # Expression: pitch spread in semitones, robust to octave errors.
-    y_speech = y[intervals[0][0]:intervals[-1][1]]
-    f0, voiced, _ = librosa.pyin(y_speech, fmin=PITCH_FMIN, fmax=PITCH_FMAX,
-                                 sr=sr, frame_length=FRAME, hop_length=HOP)
-    f0 = f0[voiced & ~np.isnan(f0)]
-    if len(f0) > 20:
-        st = 12 * np.log2(f0 / np.median(f0))
-        st = st[np.abs(st) <= 12]          # drop octave jumps
-        pitch_sd = float(np.std(st))
-    else:
-        pitch_sd = 0.0
+    # Expression: pitch spread in semitones.
+    if voiced_f0 is None:
+        y_speech = y[intervals[0][0]:intervals[-1][1]]
+        f0, voiced, _ = librosa.pyin(y_speech, fmin=PITCH_FMIN, fmax=PITCH_FMAX,
+                                     sr=sr, frame_length=FRAME, hop_length=HOP)
+        voiced_f0 = f0[voiced & ~np.isnan(f0)]
+    f0 = voiced_f0[~np.isnan(voiced_f0)]
+    pitch_sd = pitch_spread_st(f0)
 
     return {
         "wpm": round(passage_word_count / reading_time * 60, 1),

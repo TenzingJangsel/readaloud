@@ -16,8 +16,9 @@ scripts/    create_accounts.py: makes student/teacher logins from a CSV
 ## What's in this version
 
 - **Results stay hidden until a teacher releases them.** The analysis server saves results in a
-  teacher-only `analysis` collection. Students see "Pending" until a teacher picks
-  a level from 1 to 5, writes a comment and clicks **Approve and release**.
+  teacher-only `analysis` collection. Students see "Pending" until a teacher listens and clicks **Approve and release**.
+  The level (1–5) is set by the assessment; teachers can add a comment but not change the level
+  (the Firestore rules enforce this).
 - **Students get a "My results" tab** with their level, the teacher's comment, averages, a trend
   chart over time, and playback of their own recordings.
 - **Word accuracy (optional, Groq Whisper)** lines up what was said against the passage to give
@@ -90,8 +91,9 @@ except that the transcript comes from Groq Whisper instead of local `tiny.en`, w
 
 - Data: `training/data/fluency_dataset_5tier.csv` (38 real + 200 synthetic).
 - Retrain: `python training/train.py`, then commit `service/models/model.joblib`. Render redeploys.
-- Add teacher scores later: download CSVs from the dashboard (teachers' 1–5 levels) and run
-  `python training/train.py --teacher that_folder`.
+- Teachers approve the model's level rather than set their own, so approvals don't create new training labels.
+  To improve the model, score some recordings independently (e.g. in a spreadsheet), add a `teacher_level` column
+  to a dashboard CSV export, and run `python training/train.py --teacher that_folder`.
 - On held-out **real** recordings: 84% exact tier, 100% within one tier. The real labels are mostly built from the same
   four features plus the original teacher score, so this mainly shows the model re-learns that formula. Teacher-scored
   recordings from the app are the way to make it measure real teacher judgement.

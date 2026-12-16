@@ -696,12 +696,13 @@ async function drawPanel(row) {
       ${item("expression", `Expression: ${exprWord(f.pitch_sd_st).toLowerCase()}`, esc(c("expression") || `Pitch spread ${f.pitch_sd_st} semitones${mi.pitch_variance != null ? ` (variance ${Math.round(mi.pitch_variance)} Hz²)` : ""}.`))}
     </dl>` : ""}
     <fieldset>
-      <legend>Your level after listening (1–5)</legend>
-      ${[5, 4, 3, 2, 1].map((l) => `<label class="radio"><input type="radio" name="lvl" value="${l}" ${Number(rv?.level) === l ? "checked" : ""}>${l} · ${TIER_NAMES[l]}</label>`).join("")}
-      <textarea id="tnote" aria-label="Comment for the student" placeholder="Comment for the student (they will see this)">${esc(rv?.note || "")}</textarea>
+      <legend>Level for the student</legend>
+      ${res.tier ? `<p class="approve-tier"><span class="status ${tierClass(res.tier)}">${esc(tierText(res.tier))}</span><span class="note">set by the assessment</span></p>`
+                 : `<p class="note" style="margin:0">No level yet. Analyse the recording first.</p>`}
+      <textarea id="tnote" aria-label="Comment for the student" placeholder="Comment for the student (optional; they will see this)">${esc(rv?.note || "")}</textarea>
       <div style="display:flex;align-items:center;gap:12px;margin-top:6px;flex-wrap:wrap">
-        <button class="btn primary" id="approve">${rv ? "Update released result" : "Approve and release"}</button>
-        <span class="saved" id="savedMsg" role="status">${rv ? `Released ${fmtDate(rv.approvedAt)}` : "Student sees “Pending” until you release."}</span>
+        <button class="btn primary" id="approve" ${res.tier ? "" : "disabled"}>${rv ? "Update comment" : "Approve and release"}</button>
+        <span class="saved" id="savedMsg" role="status">${rv ? `Released ${fmtDate(rv.approvedAt)}` : "Student sees “Pending” until you approve."}</span>
       </div>
     </fieldset>`;
   bindAvatarFallbacks(panel);
@@ -713,11 +714,10 @@ async function drawPanel(row) {
     catch (err) { e.target.textContent = `Failed: ${err.message}`; e.target.disabled = false; }
   });
   $("#approve").onclick = async () => {
-    const v = panel.querySelector("input[name=lvl]:checked");
-    if (!v) { $("#savedMsg").textContent = "Choose a level from 1 to 5 first."; return; }
+    if (!res.tier) return;
     $("#approve").disabled = true;
     try {
-      const review = { level: Number(v.value), note: $("#tnote").value.trim(), numbers: releasedNumbers(f) };
+      const review = { level: res.tier, note: $("#tnote").value.trim(), numbers: releasedNumbers(f) };
       await store.approve(rec.id, review);
       rec.review = { ...review, approvedAt: Date.now() };
       $("#savedMsg").textContent = "Released to the student.";
