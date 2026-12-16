@@ -289,17 +289,8 @@ function setupRecorder({ passage, week, readNumber }) {
       note.textContent = "That recording was too short. Press Start reading and read the whole passage.";
       return;
     }
-    try {
-      note.textContent = "Saving…";
-      const fit = await fitAudio(blob, `reading.${ext}`, ext);
-      const id = await store.addRecording({ ...fit, owner: me, passageId: passage.id, week, readNumber });
-      analyseInBackground(id);
-      renderStudent(readNumber === 1 ? "Reading 1 saved. Well done." : "");
-    } catch (e) {
-      note.textContent = `Could not save: ${e.message}. Please tell your teacher.`;
-      label.textContent = "Not saved"; btn.textContent = "Try again"; btn.disabled = false;
-      btn.onclick = () => save();
-    }
+    window.removeEventListener("resize", onResize);
+    showReview({ blob, ext, passage, week, readNumber });
   }
 
   btn.addEventListener("click", () => (live ? stop() : start()));
@@ -309,6 +300,112 @@ function setupRecorder({ passage, week, readNumber }) {
     window.removeEventListener("resize", onResize);
     if (live) { live = false; clearTimeout(raf); mediaRec?.stop(); stream?.getTracks().forEach((t) => t.stop()); audioCtx?.close(); }
   };
+}
+
+// ---- Review before submitting: listen back, trim start/end, record again or submit ----
+const retakeCount = {};                 // per reading number, until it is submitted
+const fmtSec = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+
+async function showReview({ blob, ext, passage, week, readNumber }) {
+  const box = $(".recorder"), note = $("#recNote");
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  let buf = null;
+  try {
+    const ac = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 44100);
+    buf = await ac.decodeAudioData(await blob.arrayBuffer());
+  } catch { /* some browsers can't decode; trimming is then skipped */ }
+  const dur = buf?.duration || 0;
+  let s = 0, e = dur, raf = null;
+
+  box.classList.add("review");
+  box.innerHTML = `
+    <div class="review-head"><strong>Check your recording before you submit</strong><span class="note" id="revLen"></span></div>
+    ${dur ? `<canvas id="revWave" class="rev-wave" aria-hidden="true"></canvas>
+    <div class="trim-row">
+      <div class="field"><label for="trimS">Start at <span id="trimSv"></span></label><input type="range" id="trimS" min="0" max="${dur.toFixed(1)}" step="0.1" value="0"></div>
+      <div class="field"><label for="trimE">End at <span id="trimEv"></span></label><input type="range" id="trimE" min="0" max="${dur.toFixed(1)}" step="0.1" value="${dur.toFixed(1)}"></div>
+    </div>
+    <p class="note" style="margin:0">Trim silence or a false start at the beginning or end. Parts in the middle can't be cut, because pauses are part of the assessment.</p>` : ""}
+    <div class="rev-actions">
+      <button class="btn" id="revPlay">Play</button>
+      <button class="btn" id="revRedo">Record again</button>
+      <span class="spacer"></span>
+      <button class="btn primary" id="revSubmit">Submit reading ${readNumber}</button>
+    </div>`;
+  note.textContent = "Not submitted yet. Your teacher only gets it when you press Submit.";
+
+  const canvas = $("#revWave"), playBtn = $("#revPlay");
+  function draw() {
+    $("#revLen").textContent = `Length ${fmtSec(e - s)}`;
+    if (!canvas) return;
+    $("#trimSv").textContent = fmtSec(s); $("#trimEv").textContent = fmtSec(e);
+    const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
+    const data = buf.getChannelData(0), step = Math.max(1, Math.floor(data.length / w));
+    let peak = 0; for (let i = 0; i < data.length; i += 11) peak = Math.max(peak, Math.abs(data[i]));
+    for (let x = 0; x < w; x++) {
+      let mx = 0;
+      for (let i = x * step; i < (x + 1) * step && i < data.length; i++) mx = Math.max(mx, Math.abs(data[i]));
+      const t = (x / w) * dur, bh = Math.max(1, (mx / (peak || 1)) * (h - 6));
+      ctx.fillStyle = t >= s && t <= e ? "#1E3A5F" : "#C9CED8";
+      ctx.fillRect(x, (h - bh) / 2, 1, bh);
+    }
+    ctx.fillStyle = "#B3342B";
+    for (const t of [s, e]) ctx.fillRect(Math.min(w - 2, (t / dur) * w), 0, 2, h);
+    if (!audio.paused) { ctx.fillStyle = "#1F2430"; ctx.fillRect((audio.currentTime / dur) * w, 0, 1, h); }
+  }
+  draw();
+
+  const sIn = $("#trimS"), eIn = $("#trimE");
+  sIn?.addEventListener("input", () => { s = Math.min(Number(sIn.value), e - 5); sIn.value = s; stopPlay(); draw(); });
+  eIn?.addEventListener("input", () => { e = Math.max(Number(eIn.value), s + 5); eIn.value = e; stopPlay(); draw(); });
+
+  function tick() { if (dur && audio.currentTime >= e) stopPlay(); draw(); if (!audio.paused) raf = requestAnimationFrame(tick); }
+  function stopPlay() { audio.pause(); cancelAnimationFrame(raf); playBtn.textContent = "Play"; }
+  playBtn.onclick = () => {
+    if (!audio.paused) { stopPlay(); draw(); return; }
+    audio.currentTime = s; audio.play().catch(() => {}); playBtn.textContent = "Pause"; tick();
+  };
+  const onResize = () => draw();
+  window.addEventListener("resize", onResize);
+  const cleanup = () => { stopPlay(); window.removeEventListener("resize", onResize); URL.revokeObjectURL(url); };
+  recorderCleanup = cleanup;
+
+  $("#revRedo").onclick = () => {
+    retakeCount[readNumber] = (retakeCount[readNumber] || 0) + 1;
+    cleanup(); renderStudent();
+  };
+  $("#revSubmit").onclick = async () => {
+    const buttons = box.querySelectorAll("button, input"); buttons.forEach((b) => (b.disabled = true));
+    stopPlay(); note.textContent = "Saving…";
+    const trimmed = dur && (s > 0.05 || e < dur - 0.05);
+    try {
+      const fit = await fitAudio(blob, `reading.${ext}`, ext);
+      const id = await store.addRecording({
+        ...fit, owner: me, passageId: passage.id, week, readNumber,
+        trimStart: trimmed ? Math.round(s * 10) / 10 : null, trimEnd: trimmed ? Math.round(e * 10) / 10 : null,
+        retakes: retakeCount[readNumber] || 0,
+      });
+      delete retakeCount[readNumber];
+      analyseInBackground(id);
+      cleanup();
+      renderStudent(readNumber === 1 ? "Reading 1 submitted. Well done." : "");
+    } catch (err) {
+      note.textContent = `Could not save: ${err.message}. Try again, or tell your teacher.`;
+      buttons.forEach((b) => (b.disabled = false));
+    }
+  };
+}
+
+// Play only the part the student kept.
+function limitPlayback(audio, rec) {
+  const s = rec.trimStart ?? 0, e = rec.trimEnd ?? null;
+  if (!s && e == null) return;
+  audio.addEventListener("loadedmetadata", () => { if (audio.currentTime < s) audio.currentTime = s; });
+  audio.addEventListener("play", () => { if (audio.currentTime < s || (e != null && audio.currentTime >= e - 0.05)) audio.currentTime = s; });
+  audio.addEventListener("timeupdate", () => { if (e != null && audio.currentTime >= e) { audio.pause(); audio.currentTime = s; } });
 }
 
 // ---- My results ------------------------------------------------------------
@@ -371,6 +468,7 @@ async function renderMyResults() {
     try {
       const url = await store.audioUrl(rec);
       if (!url) throw new Error();
+      limitPlayback(audio, rec);
       audio.src = url; audio.hidden = false; b.remove(); audio.play().catch(() => {});
     } catch { b.textContent = "Recording not available"; }
   }));
@@ -573,7 +671,7 @@ async function drawPanel(row) {
   const rv = rec.review;
 
   panel.innerHTML = `
-    ${head(` · Reading ${rec.readNumber}${f ? ` · ${fmtTime(f.duration_s)}` : ""}`)}
+    ${head(` · Reading ${rec.readNumber}${f ? ` · ${fmtTime(f.duration_s)}` : ""}${rec.trimStart != null ? ` · trimmed to ${fmtSec(rec.trimStart)}–${fmtSec(rec.trimEnd)}` : ""}${rec.retakes ? ` · ${rec.retakes} retake${rec.retakes === 1 ? "" : "s"}` : ""}`)}
     ${row.reads[1] && row.reads[2] ? `<div class="tabs" role="tablist" aria-label="Reading">${[1, 2].map((n) =>
       `<button class="tab" role="tab" data-r="${n}" aria-selected="${rec.readNumber === n}">Reading ${n}</button>`).join("")}</div>` : ""}
     <div style="display:flex;flex-direction:column;gap:10px">
@@ -631,14 +729,15 @@ async function drawPanel(row) {
   try {
     const url = await store.audioUrl(rec);
     if (!url) throw new Error("missing");
+    limitPlayback($("#player"), rec);
     $("#player").src = url;
-    drawWaveform($("#pwave"), url, f?.pause_segments || []);
+    drawWaveform($("#pwave"), url, f?.pause_segments || [], rec);
   } catch {
     $("#player")?.replaceWith(Object.assign(document.createElement("p"), { className: "note", textContent: "Audio not available." }));
   }
 }
 
-async function drawWaveform(canvas, url, pauses) {
+async function drawWaveform(canvas, url, pauses, rec = {}) {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   canvas.width = w * dpr; canvas.height = h * dpr;
@@ -650,6 +749,9 @@ async function drawWaveform(canvas, url, pauses) {
     buf = await ac.decodeAudioData(await (await fetch(url)).arrayBuffer());
   } catch { return; }
   const data = buf.getChannelData(0), dur = buf.duration;
+  ctx.fillStyle = "#ECEEF2";               // parts the student trimmed off
+  if (rec.trimStart) ctx.fillRect(0, 0, (rec.trimStart / dur) * w, h);
+  if (rec.trimEnd != null) ctx.fillRect((rec.trimEnd / dur) * w, 0, w, h);
   ctx.fillStyle = "#F3E3D3";
   for (const { start: a, end: b } of pauses) ctx.fillRect((a / dur) * w, 0, Math.max(2, ((b - a) / dur) * w), h);
   const step = Math.max(1, Math.floor(data.length / w));
@@ -667,12 +769,12 @@ function downloadCsv() {
   const F = ["wpm", "pause_ratio", "long_pauses", "longest_pause", "pitch_sd_st", "accuracy", "wcpm", "skipped",
              "substituted", "repetitions", "phrasing", "choppy_pauses", "stuck_pauses", "run_on_stops"];
   const M = ["wpm", "accuracy", "pause_placement", "pitch_variance"];   // the 1–5 model's inputs (prefixed m_)
-  const cols = ["student_id", "class", "roll", "passage_id", "week", "read_number", ...F, ...M.map((k) => `m_${k}`), "tool_status", "tool_tier", "teacher_level", "teacher_note"];
+  const cols = ["student_id", "class", "roll", "passage_id", "week", "read_number", ...F, ...M.map((k) => `m_${k}`), "tool_status", "tool_tier", "teacher_level", "teacher_note", "retakes", "trim_start", "trim_end"];
   const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const lines = [cols.join(",")].concat(dash.recs.map((r) => [
     r.studentId, r.className, r.roll, r.passageId, r.week, r.readNumber,
     ...F.map((k) => r.analysis?.features?.[k]), ...M.map((k) => r.analysis?.features?.model_inputs?.[k]),
-    r.analysis?.result?.status, r.analysis?.result?.tier, r.review?.level, r.review?.note].map(q).join(",")));
+    r.analysis?.result?.status, r.analysis?.result?.tier, r.review?.level, r.review?.note, r.retakes, r.trimStart, r.trimEnd].map(q).join(",")));
   const a = Object.assign(document.createElement("a"), {
     href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })),
     download: `readaloud_${dash.className}_${dash.passageId}_${dash.week}.csv`,

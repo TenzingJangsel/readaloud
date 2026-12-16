@@ -80,7 +80,7 @@ async function firebaseStore(fbConfig) {
     //   audio/{id}       the bytes (owner + teachers can read)
     //   recordings/{id}  metadata + the teacher's released review (owner + teachers)
     //   analysis/{id}    the tool's results, written by the server (teachers only)
-    async addRecording({ blob, ext, owner, passageId, week, readNumber }) {
+    async addRecording({ blob, ext, owner, passageId, week, readNumber, trimStart = null, trimEnd = null, retakes = 0 }) {
       if (blob.size > MAX_AUDIO_BYTES) throw new Error("Recording is too large to save (over about 0.9 MB).");
       const ref = F.doc(recs);
       const bytes = F.Bytes.fromUint8Array(new Uint8Array(await blob.arrayBuffer()));
@@ -92,7 +92,7 @@ async function firebaseStore(fbConfig) {
         uid: owner.uid || null, studentId: owner.studentId, className: owner.className,
         roll: owner.roll || "", passageId, week, readNumber, audioPath: ref.id, ext,
         createdAt: F.serverTimestamp(), uploadedBy: auth.currentUser.uid,
-        analysisStatus: "pending", review: null,
+        analysisStatus: "pending", review: null, trimStart, trimEnd, retakes,
       });
       await batch.commit();
       return ref.id;
@@ -217,13 +217,14 @@ function demoStore() {
     async signOut() { sessionStorage.removeItem(SESSION); listener?.(null); },
     getToken: async () => null,
 
-    async addRecording({ blob, ext, owner, passageId, week, readNumber }) {
+    async addRecording({ blob, ext, owner, passageId, week, readNumber, trimStart = null, trimEnd = null, retakes = 0 }) {
       const id = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       await blobOp("readwrite", (s) => s.put(blob, id));
       const list = read();
       list.push({ id, uid: owner.uid || null, studentId: owner.studentId, className: owner.className,
                   roll: owner.roll || "", passageId, week, readNumber, audioPath: id, ext,
-                  createdAt: Date.now(), analysisStatus: "pending", review: null, analysis: null });
+                  createdAt: Date.now(), analysisStatus: "pending", review: null, analysis: null,
+                  trimStart, trimEnd, retakes });
       write(list);
       return id;
     },
@@ -234,6 +235,8 @@ function demoStore() {
       const fd = new FormData();
       fd.append("audio", blob, `reading.${rec.ext || "webm"}`);
       fd.append("passage_id", rec.passageId);
+      if (rec.trimStart != null) fd.append("trim_start", rec.trimStart);
+      if (rec.trimEnd != null) fd.append("trim_end", rec.trimEnd);
       const r = await fetch(`${CONFIG.API_URL}/analyze`, { method: "POST", body: fd });
       const body = await r.json().catch(() => ({}));
       const list = read(), x = list.find((y) => y.id === recId);

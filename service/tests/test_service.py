@@ -98,3 +98,25 @@ def test_full_analysis_gives_tier(tmp_path, monkeypatch):
     assert r["tier"] in (1, 2, 3, 4, 5) and r["tier_name"]
     assert r["status"] in ("ok", "listen", "unsure")
     json.dumps(out)   # must be storable
+
+
+def test_trimmed_analysis_uses_only_the_selection(tmp_path):
+    import soundfile as sf
+    from app import main as m
+    passage = m.PASSAGE_BY_ID["mountain-path"]
+    y = synth_reading([0.4, 1.5, 0.4, 2.0, 0.4, 0.4, 0.4])
+    # 4 s of silence + a cough-like burst before the reading, 3 s of silence after
+    rng = np.random.default_rng(1)
+    pre = np.concatenate([np.zeros(SAMPLE_RATE * 2), 0.3 * rng.standard_normal(SAMPLE_RATE // 2), np.zeros(SAMPLE_RATE * 2)])
+    full = np.concatenate([pre, y, np.zeros(SAMPLE_RATE * 3)]).astype(np.float32)
+    wav = tmp_path / "r.wav"; sf.write(wav, full, SAMPLE_RATE)
+    start = len(pre) / SAMPLE_RATE - 0.2
+    whole = m._analyze_path(str(wav), passage)["features"]
+    cut = m._analyze_path(str(wav), passage, (start, start + len(y) / SAMPLE_RATE + 0.4))["features"]
+    assert cut["duration_s"] < whole["duration_s"] - 5
+    assert cut["long_pauses"] == 2
+    assert all(p["start"] >= start for p in cut["pause_segments"])      # times shifted back to the original
+    assert cut["trim"]["start"] == start
+    import pytest
+    with pytest.raises(ValueError):
+        m._analyze_path(str(wav), passage, (1.0, 2.0))

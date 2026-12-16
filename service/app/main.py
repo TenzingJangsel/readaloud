@@ -72,7 +72,37 @@ def _claims(authorization: str | None) -> dict | None:
     return claims
 
 
-def _analyze_path(path: str, passage: dict) -> dict:
+def _trimmed_copy(path: str, start: float | None, end: float | None) -> str | None:
+    """The student's trimmed selection as a new WAV file, or None if not trimmed."""
+    if start is None and end is None:
+        return None
+    start = max(0.0, float(start or 0))
+    if end is not None and float(end) - start < 3:
+        raise ValueError("The trimmed recording is shorter than 3 seconds.")
+    out = tempfile.NamedTemporaryFile(suffix=".wav", delete=False).name
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", path, "-ss", f"{start:.2f}"]
+    if end is not None:
+        cmd += ["-to", f"{float(end):.2f}"]
+    subprocess.run(cmd + ["-ac", "1", "-ar", "16000", out], check=True)
+    return out
+
+
+def _analyze_path(path: str, passage: dict, trim: tuple | None = None) -> dict:
+    trimmed = _trimmed_copy(path, *trim) if trim else None
+    try:
+        out = _analyze_whole(trimmed or path, passage)
+    finally:
+        if trimmed:
+            os.remove(trimmed)
+    offset = float(trim[0] or 0) if trimmed else 0.0
+    if offset:   # pause times relative to the original recording, for the teacher's waveform
+        out["features"]["pause_segments"] = [{"start": round(p["start"] + offset, 2), "end": round(p["end"] + offset, 2)}
+                                             for p in out["features"]["pause_segments"]]
+    out["features"]["trim"] = {"start": trim[0], "end": trim[1]} if trimmed else None
+    return out
+
+
+def _analyze_whole(path: str, passage: dict) -> dict:
     with _analysis_lock:
         y = load_audio(path)
         features = extract_features(y, passage["word_count"])
@@ -138,7 +168,8 @@ def analyze_recording(req: RecordingRequest, authorization: str | None = Header(
     path = _tmp_from_bytes(audio["data"], "." + (rec.get("ext") or "webm"))
     meta = {k: rec.get(k) for k in ("uid", "studentId", "className", "passageId", "week", "readNumber")}
     try:
-        out = _analyze_path(path, passage)
+        trim = (rec.get("trimStart"), rec.get("trimEnd"))
+        out = _analyze_path(path, passage, trim if any(v is not None for v in trim) else None)
         if not fs.get(f"recordings/{rid}"):          # deleted while we were analysing
             return {"status": "gone"}
         fs.set_doc(f"analysis/{rid}", {**meta, **out, "analyzedAt": fs.now()})
@@ -155,6 +186,7 @@ def analyze_recording(req: RecordingRequest, authorization: str | None = Header(
 
 @app.post("/analyze")
 def analyze(audio: UploadFile = File(...), passage_id: str = Form(...),
+            trim_start: float | None = Form(default=None), trim_end: float | None = Form(default=None),
             authorization: str | None = Header(default=None)):
     claims = _claims(authorization)
     if claims is not None and claims.get("role") != "teacher":
@@ -169,7 +201,8 @@ def analyze(audio: UploadFile = File(...), passage_id: str = Form(...),
         raise HTTPException(400, "Empty recording.")
     path = _tmp_from_bytes(data, os.path.splitext(audio.filename or "")[1] or ".webm")
     try:
-        return {"passage_id": passage_id, **_analyze_path(path, passage)}
+        trim = (trim_start, trim_end) if trim_start is not None or trim_end is not None else None
+        return {"passage_id": passage_id, **_analyze_path(path, passage, trim)}
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:
