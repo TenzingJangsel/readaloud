@@ -14,6 +14,8 @@ service cloud.firestore {
     // Recording metadata + the teacher's released review.
     match /recordings/{id} {
       allow read: if isTeacher() || isOwner(resource.data);
+      // Students can delete their own recordings until a teacher approves them; teachers any.
+      allow delete: if isTeacher() || (isOwner(resource.data) && resource.data.review == null);
 
       // Students add only their own, unanalysed, unreviewed recordings.
       allow create: if isTeacher() || (
@@ -28,13 +30,14 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['review'])
         && request.resource.data.review.level
              == get(/databases/$(database)/documents/analysis/$(id)).data.result.tier;
-      allow delete: if false;
     }
 
     // The tool's results. Written only by the analysis server; never visible to students.
     match /analysis/{id} {
       allow read: if isTeacher();
-      allow write: if false;
+      allow create, update: if false;
+      // Removed together with its recording (missing if the analysis hasn't run yet).
+      allow delete: if isTeacher() || resource == null || isOwner(resource.data);
     }
 
     // Student photo thumbnails (scripts/upload_photos.py). Teachers only.
@@ -47,7 +50,8 @@ service cloud.firestore {
     match /audio/{id} {
       allow read: if isTeacher() || isOwner(resource.data);
       allow create: if isTeacher() || isOwner(request.resource.data);
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isTeacher() || resource == null || isOwner(resource.data);
     }
   }
 }

@@ -112,6 +112,14 @@ td.off { color: var(--flag); font-weight: 600; }
 .panel fieldset { border: 0; border-top: 1px solid var(--rule); margin: 0; padding: 16px 0 0; display: flex; flex-direction: column; gap: 6px; }
 .panel legend { font-size: 14px; font-weight: 600; padding: 0; float: left; width: 100%; margin-bottom: 4px; }
 .panel textarea { min-height: 72px; border: 1px solid var(--field); border-radius: 4px; padding: 10px 12px; font-size: 14px; resize: vertical; clear: both; }
+.section-title { margin: 8px 0 0; font-family: var(--serif); font-size: 22px; font-weight: 600; }
+.progress { display: flex; flex-direction: column; gap: 12px; }
+.charts { display: grid; grid-template-columns: 1fr; gap: 12px; }
+.panel .charts { grid-template-columns: 1fr; }
+.panel .progress .section-title { font-size: 18px; }
+.item-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn.danger { color: #9B2C24; border-color: #D9B2AE; }
+.btn.danger[data-armed] { background: #9B2C24; color: #fff; border-color: #9B2C24; }
 .approve-tier { margin: 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .approve-tier .status { font-size: 18px; }
 .saved { font-size: 13px; color: #2F5E3F; min-height: 18px; }

@@ -167,46 +167,24 @@ async function renderRead(flash = "") {
     view.innerHTML = studentShell(`<p class="error">${esc(e.message)} Check your internet and try again.</p>`); bindStudentTabs();
     return;
   }
-  const done = mine.length;
-  const readNumber = Math.min(done + 1, 2);
-  const last = mine[mine.length - 1];
-  const opensAt = last ? last.createdAt + CONFIG.READ_BREAK_MINUTES * 60000 : 0;
-  const waiting = done === 1 && Date.now() < opensAt;
+  const readNumber = mine.reduce((m, r) => Math.max(m, r.readNumber || 0), 0) + 1;
 
-  const header = (label) => `
+  view.innerHTML = studentShell(`
     <div style="display:flex;flex-direction:column;gap:10px">
-      <span class="eyebrow">${weekLabel(week)} · ${label}</span>
+      <span class="eyebrow">${weekLabel(week)} · Reading ${readNumber}${mine.length ? ` · ${mine.length} submitted this week` : ""}</span>
       <h1 class="title">${esc(passage.title)}</h1>
-      <p class="lead" style="font-size:15px">Read the passage aloud once, clearly and at your normal pace. If you make a mistake, keep going.</p>
-    </div>`;
-
-  if (done >= 2) {
-    view.innerHTML = studentShell(`${header("Both readings done")}
-      <div class="done-box"><strong>Thank you. Both readings are saved for this week.</strong>
-      <p class="note">Your results appear under <strong>My results</strong> after your teacher has listened and checked them.</p></div>`);
-    bindStudentTabs();
-    return;
-  }
-
-  view.innerHTML = studentShell(`${header(`Reading ${readNumber} of 2`)}
+      <p class="lead" style="font-size:15px">Read the passage aloud, clearly and at your normal pace. If you make a mistake, keep going.</p>
+    </div>
     ${flash ? `<div class="done-box"><strong>${esc(flash)}</strong></div>` : ""}
     <article class="passage">${passage.paragraphs.map((p) => `<p>${esc(p)}</p>`).join("")}</article>
     <div class="recorder">
       <span class="rec-state" id="recState"><span class="dot" aria-hidden="true"></span><span id="recLabel">Ready</span></span>
       <span class="timer" id="timer" aria-label="Time recorded">0:00</span>
       <canvas class="wave" id="wave" aria-hidden="true"></canvas>
-      <button class="btn primary" id="recBtn" ${waiting ? "disabled" : ""}>Start reading</button>
+      <button class="btn primary" id="recBtn">Start reading</button>
     </div>
-    <p class="note" id="recNote">${waiting
-      ? `Reading 2 opens at ${new Date(opensAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Take a short break.`
-      : readNumber === 1 ? "Reading 2 opens after a short break." : "This is your second reading."}</p>`);
+    <p class="note" id="recNote">You can record as many readings as you like. Each one you submit goes to your teacher.</p>`);
   bindStudentTabs();
-
-  if (waiting) {
-    const t = setTimeout(() => renderStudent(), opensAt - Date.now() + 500);
-    recorderCleanup = () => clearTimeout(t);
-    return;
-  }
   setupRecorder({ passage, week, readNumber });
 }
 
@@ -391,7 +369,7 @@ async function showReview({ blob, ext, passage, week, readNumber }) {
       delete retakeCount[readNumber];
       analyseInBackground(id);
       cleanup();
-      renderStudent(readNumber === 1 ? "Reading 1 submitted. Well done." : "");
+      renderStudent(`Reading ${readNumber} submitted. Well done.`);
     } catch (err) {
       note.textContent = `Could not save: ${err.message}. Try again, or tell your teacher.`;
       buttons.forEach((b) => (b.disabled = false));
@@ -415,6 +393,9 @@ async function renderMyResults() {
   try { [mine] = await Promise.all([store.listAllMine(me.uid), api.passages()]); }
   catch (e) { view.innerHTML = studentShell(`<p class="error">${esc(e.message)}</p>`); bindStudentTabs(); return; }
 
+  // Reading order = week, then reading number (not upload time: teachers can upload older weeks later).
+  const order = (a, b) => a.week.localeCompare(b.week) || (a.readNumber - b.readNumber) || (a.createdAt - b.createdAt);
+  mine.sort(order);
   const approved = mine.filter((r) => r.review);
   const nums = approved.map((r) => r.review.numbers).filter(Boolean);
   const avg = (k) => { const v = nums.map((n) => n[k]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
@@ -431,8 +412,11 @@ async function renderMyResults() {
       <div class="stat"><span class="note">Expression</span><strong>${exprWord(avg("pitch_sd_st"))}</strong></div>
     </div>` : "";
 
-  const chart = nums.length >= 2 ? trendChart(approved.map((r) => ({ y: pace(r.review.numbers), label: `${weekLabel(r.week)}, reading ${r.readNumber}` })),
-    hasAcc ? "Words correct per minute" : "Words per minute") : "";
+  const progress = progressSection(approved.map((r) => ({
+    week: r.week, level: Number(r.review.level),
+    pace: r.review.numbers ? pace(r.review.numbers) : null, accuracy: r.review.numbers?.accuracy ?? null })),
+    { paceTitle: hasAcc ? "Words correct / min" : "Words / min",
+      empty: "Your overall progress appears here once your teacher has approved your readings." });
 
   const items = mine.slice().reverse().map((r) => {
     const rv = r.review, n = rv?.numbers;
@@ -445,7 +429,10 @@ async function renderMyResults() {
       <div class="result-head"><strong>${esc(passageTitle(r.passageId))}</strong>
         <span class="note">${weekLabel(r.week)} · Reading ${r.readNumber} · ${fmtDate(r.createdAt)}</span></div>
       ${body}
-      <button class="btn" data-play="${esc(r.id)}" style="align-self:flex-start">Play my recording</button>
+      <div class="item-actions">
+        <button class="btn" data-play="${esc(r.id)}">Play my recording</button>
+        ${rv ? "" : `<button class="btn danger" data-del="${esc(r.id)}">Delete</button>`}
+      </div>
       <audio data-audio="${esc(r.id)}" controls hidden style="width:100%"></audio>
     </li>`;
   }).join("");
@@ -458,9 +445,10 @@ async function renderMyResults() {
         ? `${mine.length} reading${mine.length === 1 ? "" : "s"} recorded, ${approved.length} checked by your teacher.`
         : "You haven't recorded a reading yet."}</p>
     </div>
-    ${tiles}${chart}
-    ${mine.length ? `<ul class="results">${items}</ul>` : ""}`);
+    ${progress}${tiles ? `<h2 class="section-title">Averages</h2>${tiles}` : ""}
+    ${mine.length ? `<h2 class="section-title">All my readings</h2><ul class="results">${items}</ul>` : ""}`);
   bindStudentTabs();
+  bindDeleteButtons(view, (id) => mine.find((r) => r.id === id), () => renderMyResults());
   view.querySelectorAll("[data-play]").forEach((b) => (b.onclick = async () => {
     const rec = mine.find((r) => r.id === b.dataset.play);
     const audio = view.querySelector(`[data-audio="${CSS.escape(rec.id)}"]`);
@@ -474,19 +462,74 @@ async function renderMyResults() {
   }));
 }
 
+// Overall progress: every checked reading combined. Weeks are averaged into one point each,
+// so the charts show the trend over time however many readings a student records.
+function progressSection(points, { paceTitle, empty }) {
+  const mean = (v) => { v = v.filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const weeks = [];
+  for (const p of points) {
+    let w = weeks.find((x) => x.week === p.week);
+    if (!w) weeks.push((w = { week: p.week, items: [] }));
+    w.items.push(p);
+  }
+  weeks.sort((a, b) => a.week.localeCompare(b.week));
+  const wk = weeks.map((w) => ({ label: weekLabel(w.week), n: w.items.length, level: mean(w.items.map((p) => p.level)),
+    pace: mean(w.items.map((p) => p.pace)), accuracy: mean(w.items.map((p) => p.accuracy)) }));
+  const acc = points.some((p) => p.accuracy != null);
+  const levels = points.map((p) => p.level).filter((x) => x != null);
+  const one = (x) => (x == null ? "–" : (Math.round(x * 10) / 10).toString());
+  const delta = (a, b, fmt) => {
+    if (a == null || b == null) return "–";
+    const d = b - a; return `${d > 0 ? "+" : d < 0 ? "−" : "±"}${fmt(Math.abs(d))}`;
+  };
+  const first = wk[0], last = wk[wk.length - 1];
+  const summary = points.length ? `
+    <div class="stats">
+      <div class="stat"><span class="note">Readings checked</span><strong>${points.length}</strong><span class="note">over ${wk.length} week${wk.length === 1 ? "" : "s"}</span></div>
+      <div class="stat"><span class="note">Average level</span><strong>${one(mean(levels))}/5</strong><span class="note">best ${Math.max(...levels)}/5</span></div>
+      ${wk.length > 1 ? `<div class="stat"><span class="note">Level, first week → now</span><strong>${delta(first.level, last.level, one)}</strong><span class="note">${one(first.level)} → ${one(last.level)}</span></div>
+      <div class="stat"><span class="note">${esc(paceTitle)}, first week → now</span><strong>${delta(first.pace, last.pace, (d) => Math.round(d))}</strong><span class="note">${round(first.pace)} → ${round(last.pace)}</span></div>
+      ${acc ? `<div class="stat"><span class="note">Accuracy, first week → now</span><strong>${delta(first.accuracy, last.accuracy, (d) => `${Math.round(d * 100)}%`)}</strong><span class="note">${pct(first.accuracy)} → ${pct(last.accuracy)}</span></div>` : ""}` : ""}
+    </div>` : "";
+  const charts = wk.length > 1 ? `
+    <div class="charts">
+      ${trendChart(wk.map((w) => ({ y: w.level, label: `${w.label} (${w.n})` })), "Average level per week (1–5)", { lo: 1, hi: 5, step: 1 })}
+      ${trendChart(wk.map((w) => ({ y: w.pace, label: `${w.label} (${w.n})` })), `${paceTitle}, weekly average`)}
+      ${acc ? trendChart(wk.map((w) => ({ y: w.accuracy == null ? null : w.accuracy * 100, label: `${w.label} (${w.n})` })), "Accuracy (%), weekly average", { lo: 0, hi: 100, step: 25 }) : ""}
+    </div>` : `<p class="note" style="margin:0">${esc(points.length ? "Charts appear once there are checked readings from at least two different weeks." : empty)}</p>`;
+  return `<section class="progress"><h2 class="section-title">Overall progress</h2>${summary}${charts}</section>`;
+}
+
+// Delete button with a second "are you sure" click; onDone re-renders.
+function bindDeleteButtons(root, findRec, onDone) {
+  root.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
+    if (!b.dataset.armed) {
+      b.dataset.armed = "1"; b.textContent = "Tap again to delete";
+      setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = "Delete"; } }, 4000);
+      return;
+    }
+    b.disabled = true; b.textContent = "Deleting…";
+    try { await store.deleteRecording(findRec(b.dataset.del)); onDone(); }
+    catch (e) { b.textContent = `Couldn't delete: ${e.message}`; }
+  }));
+}
+
 // Single-series line chart: one hue, 2px line, 8px dots with hover labels, light grid.
-function trendChart(points, yTitle) {
-  const W = 680, H = 200, L = 40, R = 16, T = 16, B = 28;
-  const ys = points.map((p) => p.y).filter((y) => y != null);
+function trendChart(points, yTitle, opts = {}) {
+  const W = 680, H = 180, L = 40, R = 16, T = 18, B = 28;
+  points = points.filter((p) => p.y != null);
+  const ys = points.map((p) => p.y);
   if (ys.length < 2) return "";
-  const lo = Math.max(0, Math.floor((Math.min(...ys) - 10) / 20) * 20), hi = Math.ceil((Math.max(...ys) + 10) / 20) * 20;
+  const step0 = opts.step || 20;
+  const lo = opts.lo ?? Math.max(0, Math.floor((Math.min(...ys) - 10) / step0) * step0);
+  const hi = opts.hi ?? Math.ceil((Math.max(...ys) + 10) / step0) * step0;
   const x = (i) => L + (i * (W - L - R)) / Math.max(1, points.length - 1);
   const y = (v) => T + (1 - (v - lo) / (hi - lo || 1)) * (H - T - B);
-  const ticks = []; for (let v = lo; v <= hi; v += Math.max(20, Math.round((hi - lo) / 4 / 20) * 20)) ticks.push(v);
+  const ticks = []; for (let v = lo; v <= hi; v += opts.step || Math.max(20, Math.round((hi - lo) / 4 / 20) * 20)) ticks.push(v);
   const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.y).toFixed(1)}`).join(" ");
   const last = points[points.length - 1];
   return `<figure class="chart" style="margin:0">
-    <figcaption class="note" style="margin-bottom:6px">${esc(yTitle)}, by checked reading</figcaption>
+    <figcaption class="note" style="margin-bottom:6px">${esc(yTitle)}</figcaption>
     <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(yTitle)} over time, from ${round(points[0].y)} to ${round(last.y)}">
       ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#E8E4DB" stroke-width="1"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="#5E6470">${v}</text>`).join("")}
       <path d="${path}" fill="none" stroke="#1E3A5F" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
@@ -585,14 +628,17 @@ async function loadDash() {
 
 function studentRows() {
   const byId = new Map();
-  for (const s of dash.students) byId.set(s.studentId, { student: s, reads: {} });
+  for (const s of dash.students) byId.set(s.studentId, { student: s, reads: [] });
   for (const r of dash.recs) {
-    if (!byId.has(r.studentId)) byId.set(r.studentId, { student: { studentId: r.studentId, roll: r.roll, className: r.className }, reads: {} });
-    byId.get(r.studentId).reads[r.readNumber] = r;          // latest wins
+    if (!byId.has(r.studentId)) byId.set(r.studentId, { student: { studentId: r.studentId, roll: r.roll, className: r.className }, reads: [] });
+    byId.get(r.studentId).reads.push(r);
   }
   return [...byId.values()].map((x) => {
-    const main = x.reads[1] || x.reads[2] || null;          // reading 1 = the cold read
-    return { ...x, main, status: main?.analysis?.result?.status || null, approved: !!main?.review };
+    x.reads.sort((a, b) => (a.readNumber - b.readNumber) || (a.createdAt - b.createdAt));
+    const unchecked = x.reads.filter((r) => !r.review);
+    // The row shows the newest reading still to check, otherwise the newest reading.
+    const main = unchecked[unchecked.length - 1] || x.reads[x.reads.length - 1] || null;
+    return { ...x, main, status: main?.analysis?.result?.status || null, approved: !!main && !unchecked.length, toCheck: unchecked.length };
   });
 }
 
@@ -637,7 +683,7 @@ function drawDash() {
       }).join("")}</tbody></table>`;
     bindAvatarFallbacks($("#table"));
     $("#table").querySelectorAll("tbody tr").forEach((tr) => {
-      const open = () => { dash.selected = tr.dataset.id; dash.reading = 1; drawDash(); };
+      const open = () => { dash.selected = tr.dataset.id; dash.reading = null; drawDash(); };
       tr.onclick = open;
       tr.onkeydown = (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), open());
     });
@@ -661,7 +707,7 @@ async function drawPanel(row) {
       <span class="note">Roll ${esc(row.student.roll || "–")}${sub}</span></div></div>`;
   if (!row.main) { panel.innerHTML = `${head("")}<p class="note">No reading recorded this week yet.</p>`; bindAvatarFallbacks(panel); return; }
 
-  const rec = row.reads[dash.reading] || row.main;
+  const rec = row.reads.find((r) => r.id === dash.reading) || row.main;
   const a = rec.analysis, f = a?.features, res = a?.result || {};
   const mi = f?.model_inputs || {};
   const concerns = res.concerns || [];
@@ -672,8 +718,8 @@ async function drawPanel(row) {
 
   panel.innerHTML = `
     ${head(` · Reading ${rec.readNumber}${f ? ` · ${fmtTime(f.duration_s)}` : ""}${rec.trimStart != null ? ` · trimmed to ${fmtSec(rec.trimStart)}–${fmtSec(rec.trimEnd)}` : ""}${rec.retakes ? ` · ${rec.retakes} retake${rec.retakes === 1 ? "" : "s"}` : ""}`)}
-    ${row.reads[1] && row.reads[2] ? `<div class="tabs" role="tablist" aria-label="Reading">${[1, 2].map((n) =>
-      `<button class="tab" role="tab" data-r="${n}" aria-selected="${rec.readNumber === n}">Reading ${n}</button>`).join("")}</div>` : ""}
+    ${row.reads.length > 1 ? `<div class="tabs" role="tablist" aria-label="Reading">${row.reads.map((r) =>
+      `<button class="tab" role="tab" data-r="${esc(r.id)}" aria-selected="${r.id === rec.id}">R${r.readNumber}${r.review ? " ✓" : ""}</button>`).join("")}</div>` : ""}
     <div style="display:flex;flex-direction:column;gap:10px">
       <canvas id="pwave" role="img" aria-label="Recording waveform with long pauses shaded"></canvas>
       <audio id="player" controls preload="metadata" style="width:100%"></audio>
@@ -704,10 +750,14 @@ async function drawPanel(row) {
         <button class="btn primary" id="approve" ${res.tier ? "" : "disabled"}>${rv ? "Update comment" : "Approve and release"}</button>
         <span class="saved" id="savedMsg" role="status">${rv ? `Released ${fmtDate(rv.approvedAt)}` : "Student sees “Pending” until you approve."}</span>
       </div>
-    </fieldset>`;
+    </fieldset>
+    <div class="item-actions"><button class="btn danger" data-del="${esc(rec.id)}">Delete this recording</button></div>
+    <div id="history"><p class="note">Loading progress…</p></div>`;
   bindAvatarFallbacks(panel);
 
-  panel.querySelectorAll("[data-r]").forEach((b) => (b.onclick = () => { dash.reading = Number(b.dataset.r); drawPanel(row); }));
+  panel.querySelectorAll("[data-r]").forEach((b) => (b.onclick = () => { dash.reading = b.dataset.r; drawPanel(row); }));
+  bindDeleteButtons(panel, () => rec, () => { dash.reading = null; loadDash(); });
+  loadHistory(row.student.studentId);
   $("#reanalyse")?.addEventListener("click", async (e) => {
     e.target.disabled = true; e.target.textContent = "Analysing… (up to a minute)";
     try { await store.requestAnalysis(rec.id); await loadDash(); }
@@ -735,6 +785,20 @@ async function drawPanel(row) {
   } catch {
     $("#player")?.replaceWith(Object.assign(document.createElement("p"), { className: "note", textContent: "Audio not available." }));
   }
+}
+
+// Teacher: a student's progress across all weeks and passages (the tool's levels, approved or not).
+async function loadHistory(studentId) {
+  const box = $("#history");
+  let recs;
+  try { recs = await store.listStudentHistory(studentId); }
+  catch (e) { if (box) box.innerHTML = `<p class="note">Progress unavailable: ${esc(e.message)}</p>`; return; }
+  if (!box?.isConnected || dash.selected !== studentId) return;
+  recs.sort((a, b) => a.week.localeCompare(b.week) || (a.readNumber - b.readNumber));
+  const pts = recs.filter((r) => r.analysis?.result?.tier).map((r) => ({
+    week: r.week, level: r.analysis.result.tier,
+    pace: r.analysis.features?.wcpm ?? r.analysis.features?.wpm ?? null, accuracy: r.analysis.features?.accuracy ?? null }));
+  box.innerHTML = progressSection(pts, { paceTitle: "Words correct / min", empty: "No analysed readings yet." });
 }
 
 async function drawWaveform(canvas, url, pauses, rec = {}) {
@@ -790,7 +854,7 @@ async function uploadFiles(files) {
   let ok = 0; const skipped = []; const added = [];
   for (const [i, file] of files.entries()) {
     note.textContent = `Saving ${i + 1} of ${files.length}: ${file.name}…`;
-    const m = file.name.match(/^(.+?)[_ -]([12])\.[^.]+$/) || file.name.match(/^(.+?)\.[^.]+$/);
+    const m = file.name.match(/^(.+?)[_ -](\d{1,2})\.[^.]+$/) || file.name.match(/^(.+?)\.[^.]+$/);
     const student = m && byId.get(m[1].toLowerCase());
     if (!student) { skipped.push(file.name); continue; }
     try {

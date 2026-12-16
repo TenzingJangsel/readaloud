@@ -19,8 +19,11 @@ scripts/    create_accounts.py: makes student/teacher logins from a CSV
   teacher-only `analysis` collection. Students see "Pending" until a teacher listens and clicks **Approve and release**.
   The level (1–5) is set by the assessment; teachers can add a comment but not change the level
   (the Firestore rules enforce this).
-- **Students get a "My results" tab** with their level, the teacher's comment, averages, a trend
-  chart over time, and playback of their own recordings.
+- **Students get a "My results" tab**: overall progress combined across all checked readings (weekly-averaged
+  charts of level, pace and accuracy, and change since the first week), averages, every reading with its level and
+  comment, and playback. Teachers see the same overall progress for each student in the grading panel.
+- **Unlimited readings**: students can record as many as they like. They can delete their own until a teacher approves;
+  teachers can delete any.
 - **Word accuracy (optional, Groq Whisper)** lines up what was said against the passage to give
   accuracy, words correct per minute, misread words and phrasing. It also tells apart *getting stuck*
   (a long pause, or one before a misread or hard word) from *choppy phrasing* (short pauses mid-phrase).

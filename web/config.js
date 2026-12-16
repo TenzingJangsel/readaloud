@@ -27,6 +27,5 @@ export const CONFIG = {
   ID_EMAIL_DOMAIN: "readaloud.dgi.local",
 
   CURRENT_PASSAGE_ID: "mountain-path",
-  READ_BREAK_MINUTES: 3,      // wait between reading 1 and reading 2
   MAX_RECORD_SECONDS: 180,    // recording stops automatically after this
 };

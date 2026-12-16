@@ -145,6 +145,19 @@ async function firebaseStore(fbConfig) {
       const { data, contentType } = snap.data();
       return URL.createObjectURL(new Blob([data.toUint8Array()], { type: contentType }));
     },
+    // Delete a recording with its audio and analysis. Students: only their own, before approval (rules enforce).
+    async deleteRecording(rec) {
+      const batch = F.writeBatch(db);
+      for (const col of ["analysis", "audio", "recordings"]) batch.delete(F.doc(db, col, rec.id));
+      await batch.commit();
+    },
+    // Teachers: one student's recordings across all weeks and passages, with the tool's analysis.
+    async listStudentHistory(studentId) {
+      const w = F.where("studentId", "==", studentId);
+      const [rs, an] = await Promise.all([F.getDocs(F.query(recs, w)), F.getDocs(F.query(F.collection(db, "analysis"), w))]);
+      const byId = new Map(an.docs.map((d) => [d.id, d.data()]));
+      return snapToList(rs).map((r) => ({ ...r, analysis: byId.get(r.id) || null })).sort((a, b) => a.createdAt - b.createdAt);
+    },
     // Teachers: photo thumbnails uploaded with scripts/upload_photos.py (cached for the session).
     async loadPhotos(students) {
       await Promise.all(students.filter((s) => s.hasPhoto && !photoCache.has(s.uid)).map(async (s) => {
@@ -265,6 +278,13 @@ function demoStore() {
         .map((u) => ({ uid: u.id, studentId: u.id, className: u.className, roll: u.roll, photoUrl: u.photoUrl || "" }));
     },
     async loadPhotos(students) { for (const s of students) s.photoSrc = s.photoUrl || ""; },
+    async deleteRecording(rec) {
+      write(read().filter((r) => r.id !== rec.id));
+      await blobOp("readwrite", (s) => s.delete(rec.id));
+    },
+    async listStudentHistory(studentId) {
+      return read().filter((r) => r.studentId === studentId).sort((a, b) => a.createdAt - b.createdAt);
+    },
     async listClasses() { return [...new Set(DEMO_USERS.filter((u) => u.className).map((u) => u.className))]; },
     async audioUrl(rec) {
       const blob = await blobOp("readonly", (s) => s.get(rec.audioPath));
