@@ -105,6 +105,11 @@ td.off { color: var(--flag); font-weight: 600; }
 .status.unsure { color: var(--ink-2); }
 .status.ok { color: #2F5E3F; }
 .check { font-size: 13px; color: var(--muted); }
+.checked { font-size: 13px; font-weight: 600; color: #2F5E3F; }
+.analysing { display: flex; align-items: center; gap: 12px; line-height: 1.5; }
+.spinner { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--rule); border-top-color: var(--ink-2); animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
 .empty { padding: 32px 0; color: var(--muted); font-size: 15px; }
 
 .panel { flex: 1 1 320px; background: var(--card); border: 1px solid var(--rule); border-radius: 4px; padding: 24px; display: flex; flex-direction: column; gap: 20px; }

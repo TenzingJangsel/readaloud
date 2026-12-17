@@ -3,9 +3,9 @@
 GET  /passages                 passage list with word counts
 GET  /health
 POST /analyze-recording        {recording_id}: (live mode) reads the audio from
-                               Firestore, writes teacher-only results to
-                               analysis/{id}, returns only {"status": ...}.
-                               Students never receive their results this way.
+                               Firestore, writes results to analysis/{id}
+                               (readable by the student and teachers),
+                               returns {"status": ...}.
 POST /analyze                  multipart audio + passage_id -> full result.
                                Demo mode; in live mode teachers only.
 POST /compress                 shrink a recording to fit in a database document

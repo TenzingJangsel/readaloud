@@ -22,6 +22,18 @@ export function idToEmail(id) {
 // Firestore documents max out at 1 MiB; leave room for the other fields.
 export const MAX_AUDIO_BYTES = 950_000;
 
+// Retry only errors marked retryable (server asleep or busy): about 2 minutes in total.
+const retryable = (msg) => Object.assign(new Error(msg), { retry: true });
+async function withRetries(fn, waits = [8000, 15000, 25000, 40000]) {
+  for (let i = 0; ; i++) {
+    try { return await fn(); }
+    catch (e) {
+      if (!e.retry || i >= waits.length) throw e;
+      await new Promise((r) => setTimeout(r, waits[i]));
+    }
+  }
+}
+
 export async function createStore() {
   return CONFIG.FIREBASE ? firebaseStore(CONFIG.FIREBASE) : demoStore();
 }
@@ -81,6 +93,12 @@ async function firebaseStore(fbConfig) {
     const x = d.data();
     return { id: d.id, ...x, createdAt: x.createdAt?.toMillis?.() ?? Date.now() };
   });
+  // Recordings with their analysis attached as rec.analysis (null until the server has run).
+  const withAnalysis = async (recQuery, anQuery) => {
+    const [rs, an] = await Promise.all([F.getDocs(recQuery), F.getDocs(anQuery)]);
+    const byId = new Map(an.docs.map((d) => [d.id, d.data()]));
+    return snapToList(rs).map((r) => ({ ...r, analysis: byId.get(r.id) || null })).sort((a, b) => a.createdAt - b.createdAt);
+  };
 
   return {
     mode: "firebase",
@@ -146,8 +164,9 @@ async function firebaseStore(fbConfig) {
       await batch.commit();
       return ref.id;
     },
-    // Ask the server to analyse; it writes analysis/{id} itself. Students never get the result back.
-    async requestAnalysis(recId) {
+    // Ask the server to analyse; it writes analysis/{id}, which the student and teachers can read.
+    // The free server sleeps when idle and takes up to a minute to wake, so busy/asleep answers are retried.
+    requestAnalysis: (recId) => withRetries(async () => {
       const token = await auth.currentUser.getIdToken();
       let r;
       try {
@@ -157,19 +176,26 @@ async function firebaseStore(fbConfig) {
           body: JSON.stringify({ recording_id: recId }),
         });
       } catch {
-        throw new Error("Couldn't reach the analysis server. It may be waking up or restarting. Wait a minute and try again.");
+        throw retryable("Couldn't reach the analysis server. It may be waking up or restarting. Wait a minute and try again.");
       }
       const body = await r.json().catch(() => ({}));
+      if ([502, 503, 504].includes(r.status)) throw retryable(body.detail || "The analysis server is starting up.");
       if (!r.ok) throw new Error(body.detail || `Analysis failed (${r.status}).`);
       if (body.status === "error") throw new Error(body.detail || "Analysis failed.");
+    }),
+    async getAnalysis(recId) {
+      try {
+        const snap = await F.getDoc(F.doc(db, "analysis", recId));
+        return snap.exists() ? snap.data() : null;
+      } catch { return null; }          // not written yet (rules can't check the owner of a missing doc)
     },
     async listMine(uid, passageId, week) {
-      const q = F.query(recs, F.where("uid", "==", uid), F.where("passageId", "==", passageId), F.where("week", "==", week));
-      return snapToList(await F.getDocs(q)).sort((a, b) => a.createdAt - b.createdAt);
+      const where = [F.where("uid", "==", uid), F.where("passageId", "==", passageId), F.where("week", "==", week)];
+      return withAnalysis(F.query(recs, ...where), F.query(F.collection(db, "analysis"), ...where));
     },
     async listAllMine(uid) {
-      const q = F.query(recs, F.where("uid", "==", uid));
-      return snapToList(await F.getDocs(q)).sort((a, b) => a.createdAt - b.createdAt);
+      const w = F.where("uid", "==", uid);
+      return withAnalysis(F.query(recs, w), F.query(F.collection(db, "analysis"), w));
     },
     // Teachers: recordings with the tool's analysis attached as rec.analysis
     async listClass(className, passageId, week) {
@@ -246,8 +272,6 @@ const DEMO_USERS = [
 ];
 const DEMO_PASSWORD = "demo";
 
-// Students only ever see their recording and the teacher's released review.
-const hideAnalysis = ({ analysis, ...rest }) => rest;
 
 function demoStore() {
   const KEY = "readaloud.demo.recordings";
@@ -306,7 +330,7 @@ function demoStore() {
       return id;
     },
     // Demo: the browser sends the file to /analyze and keeps the result locally.
-    async requestAnalysis(recId) {
+    requestAnalysis: (recId) => withRetries(async () => {
       const rec = read().find((r) => r.id === recId);
       const blob = await blobOp("readonly", (s) => s.get(recId));
       const fd = new FormData();
@@ -314,19 +338,23 @@ function demoStore() {
       fd.append("passage_id", rec.passageId);
       if (rec.trimStart != null) fd.append("trim_start", rec.trimStart);
       if (rec.trimEnd != null) fd.append("trim_end", rec.trimEnd);
-      const r = await fetch(`${CONFIG.API_URL}/analyze`, { method: "POST", body: fd });
+      let r;
+      try { r = await fetch(`${CONFIG.API_URL}/analyze`, { method: "POST", body: fd }); }
+      catch { throw retryable("Couldn't reach the analysis server."); }
       const body = await r.json().catch(() => ({}));
+      if ([502, 503, 504].includes(r.status)) throw retryable(body.detail || "The analysis server is starting up.");
       const list = read(), x = list.find((y) => y.id === recId);
       x.analysis = r.ok ? { features: body.features, result: body.result }
                         : { features: null, result: { status: "unsure", concerns: [], quality: [body.detail || "Analysis failed."] } };
       x.analysisStatus = r.ok ? "done" : "error";
       write(list);
       if (!r.ok) throw new Error(body.detail || "Analysis failed.");
-    },
+    }),
     async listMine(uid, passageId, week) {
-      return read().filter((r) => r.uid === uid && r.passageId === passageId && r.week === week).map(hideAnalysis);
+      return read().filter((r) => r.uid === uid && r.passageId === passageId && r.week === week);
     },
-    async listAllMine(uid) { return read().filter((r) => r.uid === uid).map(hideAnalysis); },
+    async listAllMine(uid) { return read().filter((r) => r.uid === uid); },
+    async getAnalysis(recId) { return read().find((r) => r.id === recId)?.analysis || null; },
     async listClass(className, passageId, week) {
       return read().filter((r) => r.className === className && r.passageId === passageId && r.week === week);
     },

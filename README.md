@@ -15,8 +15,10 @@ scripts/    create_accounts.py: makes student/teacher logins from a CSV
 
 ## What's in this version
 
-- **Results stay hidden until a teacher releases them.** The analysis server saves results in a
-  teacher-only `analysis` collection. Students see "Pending" until a teacher listens and clicks **Approve and release**.
+- **Instant results.** Analysis starts as soon as a student presses Submit, and the result (level, numbers, tips)
+  appears on screen, marked "Not yet checked by your teacher". When a teacher approves, the student sees the
+  teacher's comment and "✓ Checked by your teacher". Readings left unanalysed (page closed, server asleep) are
+  picked up automatically the next time the student opens My results or a teacher opens the class.
   The level (1–5) is set by the assessment; teachers can add a comment but not change the level
   (the Firestore rules enforce this).
 - **Students get a "My results" tab**: overall progress combined across all checked readings (weekly-averaged
@@ -77,7 +79,7 @@ Demo logins: students `DGI-2026-0147` … `DGI-2026-0174`, teacher `T-001`, pass
    - Fill in a CSV like `scripts/accounts.example.csv`. In Numbers use File → Export To → CSV.
    - Download a key from Firebase → Project settings → Service accounts → Generate new private key. Keep it secret and never upload it.
    - Run `pip install firebase-admin pillow && python scripts/create_accounts.py accounts.csv key.json`.
-6. **Let the server save results** (needed for hidden results). In Render, go to the API service → Environment and add:
+6. **Let the server save results** (needed for live results). In Render, go to the API service → Environment and add:
    - `FIREBASE_SERVICE_ACCOUNT` = the **entire contents** of `key.json`. Open it in a text editor, copy everything and paste.
    - `GROQ_API_KEY` = your Groq key from console.groq.com (optional; turns on word accuracy). Student audio is then sent
      to Groq for transcription, so mention it in the consent form.
@@ -119,7 +121,7 @@ accurate, well-paused readers to at least 4 (or 5), and the teacher panel says w
 
 - **Service:** Unit tests. Word alignment on simulated readers, and on the 9 real recordings using a local Whisper model.
 - **Live mode, against the Firebase emulators, with a stand-in for Groq, in Chromium with a simulated microphone:**
-  - A student records, sees "Pending", and can't read results, approve themselves, or get results from the server.
+  - A student records and sees their own result straight away, but can't read other students' results or approve themselves.
   - The server analyses and saves to the teacher-only collection.
   - The teacher sees the photo, accuracy, misread words and the stuck/phrasing split, and releases Reading 1 and Reading 2.
   - The student then sees the levels, comments, averages, trend chart and their own audio.

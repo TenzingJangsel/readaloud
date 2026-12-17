@@ -58,9 +58,10 @@ service cloud.firestore {
              == get(/databases/$(database)/documents/analysis/$(id)).data.result.tier;
     }
 
-    // The tool's results. Written only by the analysis server; never visible to students.
+    // The tool's results. Written only by the analysis server. Students see their own straight away;
+    // the teacher's approval (recordings.review) adds a comment and a "checked" mark.
     match /analysis/{id} {
-      allow read: if isTeacher();
+      allow read: if isTeacher() || isOwner(resource.data);
       allow create, update: if false;
       // Removed together with its recording (missing if the analysis hasn't run yet).
       allow delete: if isTeacher() || resource == null || isOwner(resource.data);

@@ -143,9 +143,48 @@ function releasedNumbers(f) {
            stuck_words: f.stuck_words || [], pause_placement: f.model_inputs?.pause_placement ?? null };
 }
 
-// Ask for analysis without making the student wait; failures stay "pending" and a teacher can retry.
-function analyseInBackground(recId) {
-  store.requestAnalysis(recId).catch((e) => console.warn("Analysis will be retried by a teacher:", e.message));
+// One analysis request per recording at a time (the result screen, My results and the
+// teacher's page may all ask). Failures are remembered for this visit so they can be shown.
+const analysing = new Map();
+const analyseFailed = new Map();
+function analyse(recId) {
+  if (!analysing.has(recId)) {
+    analyseFailed.delete(recId);
+    const p = store.requestAnalysis(recId)
+      .catch((e) => { analyseFailed.set(recId, e.message); throw e; })
+      .finally(() => analysing.delete(recId));
+    analysing.set(recId, p);
+  }
+  return analysing.get(recId);
+}
+// The free server sleeps when idle; wake it while the student is still reading.
+const wakeServer = () => { if (CONFIG.API_URL) fetch(`${CONFIG.API_URL}/health`).catch(() => {}); };
+
+// What a student sees for one reading: the tool's level straight away, the teacher's
+// comment and a "checked" mark once approved.
+function studentResultBody(r) {
+  const a = r.analysis, res = a?.result, rv = r.review;
+  if (!a) {
+    if (analysing.has(r.id) || !analyseFailed.has(r.id)) {
+      return `<p style="margin:0"><span class="status unsure">Analysing…</span> <span class="note">Your result will appear here in a minute or two.</span></p>`;
+    }
+    return `<p style="margin:0"><span class="status listen">Not analysed yet</span> <span class="note">${esc(analyseFailed.get(r.id))}</span></p>
+      <div><button class="btn" data-retry="${esc(r.id)}">Try again</button></div>`;
+  }
+  if (!res?.tier) {
+    return `<p style="margin:0"><span class="status listen">Couldn't analyse</span> <span class="note">${esc(a.error || "Something went wrong with this recording.")} You can record it again.</span></p>
+      ${a.error && /Try again/.test(a.error) ? `<div><button class="btn" data-retry="${esc(r.id)}">Try again</button></div>` : ""}`;
+  }
+  const level = rv?.level ?? res.tier, n = releasedNumbers(a.features);
+  const tips = res.tips || [];
+  return `
+    <p style="margin:0;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center">
+      <span class="status ${tierClass(level)}">${esc(tierText(level))}</span>
+      ${rv ? `<span class="checked">✓ Checked by your teacher</span>` : `<span class="note">Not yet checked by your teacher</span>`}</p>
+    ${rv?.note ? `<p style="margin:0;line-height:1.55"><strong>Teacher:</strong> ${esc(rv.note)}</p>` : ""}
+    ${n ? `<p class="note">${n.accuracy != null ? `${pct(n.accuracy)} words correct · ${round(n.wcpm)} words correct/min` : `${round(n.wpm)} words/min`} · ${n.long_pauses} long pause${n.long_pauses === 1 ? "" : "s"} · expression ${exprWord(n.pitch_sd_st).toLowerCase()}${n.stuck_words?.length ? ` · practise: ${esc([...new Set(n.stuck_words)].slice(0, 5).join(", "))}` : ""}</p>` : ""}
+    <p class="note">${tips.length ? `Work on: ${esc(tips.join(", "))}.` : "No obvious weak spots. Keep it up."}</p>
+    ${res.quality?.length ? `<p class="note">This recording may be unclear (noise, low volume or a skipped part), so your teacher will listen to check it.</p>` : ""}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -210,6 +249,7 @@ async function renderRead(flash = "") {
     return;
   }
   const readNumber = mine.reduce((m, r) => Math.max(m, r.readNumber || 0), 0) + 1;
+  wakeServer();
 
   view.innerHTML = studentShell(`
     <div style="display:flex;flex-direction:column;gap:10px">
@@ -225,7 +265,7 @@ async function renderRead(flash = "") {
       <canvas class="wave" id="wave" aria-hidden="true"></canvas>
       <button class="btn primary" id="recBtn">Start reading</button>
     </div>
-    <p class="note" id="recNote">You can record as many readings as you like. Each one you submit goes to your teacher.</p>`);
+    <p class="note" id="recNote">You can record as many readings as you like. You'll see your result as soon as you submit.</p>`);
   bindStudentTabs();
   setupRecorder({ passage, week, readNumber });
 }
@@ -409,14 +449,58 @@ async function showReview({ blob, ext, passage, week, readNumber }) {
         retakes: retakeCount[readNumber] || 0,
       });
       delete retakeCount[readNumber];
-      analyseInBackground(id);
+      analyse(id).catch(() => {});
       cleanup();
-      renderStudent(`Reading ${readNumber} submitted. Well done.`);
+      renderSubmitted(id, readNumber);
     } catch (err) {
       note.textContent = `Could not save: ${err.message}. Try again, or tell your teacher.`;
       buttons.forEach((b) => (b.disabled = false));
     }
   };
+}
+
+// Straight after Submit: wait for the analysis, then show the result.
+async function renderSubmitted(recId, readNumber) {
+  studentTab = "read";
+  view.innerHTML = studentShell(`
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <span class="eyebrow">Reading ${readNumber} submitted</span>
+      <h1 class="title">Your result</h1>
+    </div>
+    <div class="result-item" data-waiting="${esc(recId)}" aria-live="polite">
+      <p style="margin:0" class="analysing"><span class="spinner" aria-hidden="true"></span>
+        <span id="waitText">Analysing your reading. This usually takes under a minute.</span></p>
+    </div>
+    <div class="item-actions">
+      <button class="btn primary" id="readAgain">Read again</button>
+      <button class="btn" id="allResults">See all my results</button>
+    </div>`);
+  bindStudentTabs();
+  $("#readAgain").onclick = () => { studentTab = "read"; renderStudent(); };
+  $("#allResults").onclick = () => { studentTab = "results"; renderStudent(); };
+  const box = () => view.querySelector(`[data-waiting="${CSS.escape(recId)}"]`);
+  const started = Date.now();
+  const tick = setInterval(() => {
+    const t = $("#waitText");
+    if (!box() || !t) return clearInterval(tick);
+    const s = (Date.now() - started) / 1000;
+    if (s > 25) t.textContent = "Still working. The server may be waking up, which can take a minute or two. You can leave this page; your result will be in My results.";
+  }, 1000);
+  try { await analyse(recId); } catch { /* shown below */ }
+  clearInterval(tick);
+  if (!box()) return;                       // the student moved on; My results will show it
+  const rec = { id: recId, review: null, analysis: await store.getAnalysis(recId) };
+  if (!box()) return;
+  box().innerHTML = studentResultBody(rec);
+  bindRetryButtons(box(), () => renderSubmitted(recId, readNumber));
+}
+
+function bindRetryButtons(root, after) {
+  root.querySelectorAll("[data-retry]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true; b.textContent = "Analysing…";
+    try { await analyse(b.dataset.retry); } catch { /* shown after re-render */ }
+    after();
+  }));
 }
 
 // Play only the part the student kept.
@@ -439,34 +523,33 @@ async function renderMyResults(mode = "results") {
   const order = (a, b) => a.week.localeCompare(b.week) || (a.readNumber - b.readNumber) || (a.createdAt - b.createdAt);
   mine.sort(order);
   const approved = mine.filter((r) => r.review);
-  const nums = approved.map((r) => r.review.numbers).filter(Boolean);
+  // Every analysed reading counts, checked by the teacher or not.
+  const scored = mine.filter((r) => r.analysis?.result?.tier);
+  const levelOf = (r) => Number(r.review?.level ?? r.analysis.result.tier);
+  const nums = scored.map((r) => releasedNumbers(r.analysis.features)).filter(Boolean);
   const avg = (k) => { const v = nums.map((n) => n[k]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   const hasAcc = nums.some((n) => n.accuracy != null);
-  const latest = approved[approved.length - 1];
+  const latest = scored[scored.length - 1];
   const pace = (n) => n.wcpm ?? n.wpm;
 
-  const tiles = approved.length ? `
+  const tiles = scored.length ? `
     <div class="stats">
-      <div class="stat"><span class="note">Latest level</span><strong>${esc(latest.review.level)}/5</strong><span class="note">${esc(TIER_NAMES[latest.review.level] || "")}</span></div>
+      <div class="stat"><span class="note">Latest level</span><strong>${levelOf(latest)}/5</strong><span class="note">${esc(TIER_NAMES[levelOf(latest)] || "")}</span></div>
       <div class="stat"><span class="note">${hasAcc ? "Avg. words correct / min" : "Avg. words / min"}</span><strong>${round(hasAcc ? avg("wcpm") : avg("wpm"))}</strong></div>
       ${hasAcc ? `<div class="stat"><span class="note">Avg. accuracy</span><strong>${pct(avg("accuracy"))}</strong></div>` : ""}
       <div class="stat"><span class="note">Avg. long pauses</span><strong>${avg("long_pauses") == null ? "–" : avg("long_pauses").toFixed(1)}</strong></div>
       <div class="stat"><span class="note">Expression</span><strong class="word">${exprWord(avg("pitch_sd_st"))}</strong></div>
     </div>` : "";
 
-  const progress = progressSection(approved.map((r) => ({
-    week: r.week, level: Number(r.review.level),
-    pace: r.review.numbers ? pace(r.review.numbers) : null, accuracy: r.review.numbers?.accuracy ?? null })),
-    { paceTitle: hasAcc ? "Words correct / min" : "Words / min",
-      empty: "Your overall progress appears here once your teacher has approved your readings." });
+  const progress = progressSection(scored.map((r) => {
+    const n = releasedNumbers(r.analysis.features);
+    return { week: r.week, level: levelOf(r), pace: n ? pace(n) : null, accuracy: n?.accuracy ?? null };
+  }), { paceTitle: hasAcc ? "Words correct / min" : "Words / min",
+        empty: "Your overall progress appears here once your readings have been analysed." });
 
   const items = mine.slice().reverse().map((r) => {
-    const rv = r.review, n = rv?.numbers;
-    const body = rv ? `
-        <p style="margin:0"><span class="status ${tierClass(rv.level)}">${esc(tierText(rv.level))}</span></p>
-        ${rv.note ? `<p style="margin:0;line-height:1.55">${esc(rv.note)}</p>` : ""}
-        ${n ? `<p class="note">${hasAcc && n.accuracy != null ? `${pct(n.accuracy)} words correct · ${round(n.wcpm)} words correct/min` : `${round(n.wpm)} words/min`} · ${n.long_pauses} long pause${n.long_pauses === 1 ? "" : "s"} · expression ${exprWord(n.pitch_sd_st).toLowerCase()}${n.stuck_words?.length ? ` · practise: ${esc([...new Set(n.stuck_words)].slice(0, 5).join(", "))}` : ""}</p>` : ""}`
-      : `<p style="margin:0"><span class="status unsure">Pending</span> <span class="note">Waiting for your teacher to listen and check.</span></p>`;
+    const rv = r.review;
+    const body = studentResultBody(r);
     return `<li class="result-item">
       <div class="result-head"><strong>${esc(passageTitle(r.passageId))}</strong>
         <span class="note">${weekLabel(r.week)} · Reading ${r.readNumber} · ${fmtDate(r.createdAt)}</span></div>
@@ -484,7 +567,7 @@ async function renderMyResults(mode = "results") {
       <span class="eyebrow">${me.studentId} · Class ${esc(me.className)}</span>
       <h1 class="title">${mode === "progress" ? "My progress" : "My results"}</h1>
       <p class="lead" style="font-size:15px">${mine.length
-        ? `${mine.length} reading${mine.length === 1 ? "" : "s"} recorded, ${approved.length} checked by your teacher.`
+        ? `${mine.length} reading${mine.length === 1 ? "" : "s"} recorded, ${scored.length} analysed, ${approved.length} checked by your teacher.`
         : "You haven't recorded a reading yet."}</p>
     </div>`;
   if (mode === "progress") {
@@ -496,6 +579,14 @@ async function renderMyResults(mode = "results") {
     ${mine.length ? `<ul class="results">${items}</ul>` : ""}`);
   bindStudentTabs();
   bindDeleteButtons(view, (id) => mine.find((r) => r.id === id), () => renderMyResults());
+  bindRetryButtons(view, () => { if (studentTab === "results") renderMyResults(); });
+  // Readings left unanalysed (the student closed the page, or the server was asleep): ask again.
+  const stale = mine.filter((r) => !r.analysis && !analysing.has(r.id) && !analyseFailed.has(r.id) && Date.now() - r.createdAt > 60_000);
+  const waiting = mine.filter((r) => !r.analysis && analysing.has(r.id)).map((r) => analysing.get(r.id));
+  for (const r of stale) waiting.push(analyse(r.id));
+  if (waiting.length) {
+    Promise.allSettled(waiting).then(() => { if (studentTab === "results" && $("ul.results")) renderMyResults(); });
+  }
   view.querySelectorAll("[data-play]").forEach((b) => (b.onclick = async () => {
     const rec = mine.find((r) => r.id === b.dataset.play);
     const audio = view.querySelector(`[data-audio="${CSS.escape(rec.id)}"]`);
@@ -532,7 +623,7 @@ function progressSection(points, { paceTitle, empty, compact = false }) {
   const first = wk[0], last = wk[wk.length - 1];
   const summary = points.length ? `
     <div class="stats">
-      <div class="stat"><span class="note">Readings checked</span><strong>${points.length}</strong><span class="note">over ${wk.length} week${wk.length === 1 ? "" : "s"}</span></div>
+      <div class="stat"><span class="note">Readings</span><strong>${points.length}</strong><span class="note">over ${wk.length} week${wk.length === 1 ? "" : "s"}</span></div>
       <div class="stat"><span class="note">Average level</span><strong>${one(mean(levels))}/5</strong><span class="note">best ${Math.max(...levels)}/5</span></div>
     </div>
     ${wk.length > 1 ? `<p class="note" style="margin:4px 0 0">Change from the first week (${esc(first.label)}) to now (${esc(last.label)}):</p>
@@ -546,7 +637,7 @@ function progressSection(points, { paceTitle, empty, compact = false }) {
       ${trendChart(wk.map((w) => ({ y: w.level, label: `${w.label} (${w.n})` })), "Average level per week (1–5)", { lo: 1, hi: 5, step: 1, compact })}
       ${trendChart(wk.map((w) => ({ y: w.pace, label: `${w.label} (${w.n})` })), `${paceTitle}, weekly average`, { compact })}
       ${acc ? trendChart(wk.map((w) => ({ y: w.accuracy == null ? null : w.accuracy * 100, label: `${w.label} (${w.n})` })), "Accuracy (%), weekly average", { lo: 0, hi: 100, step: 25, compact }) : ""}
-    </div>` : `<p class="note" style="margin:0">${esc(points.length ? "Charts appear once there are checked readings from at least two different weeks." : empty)}</p>`;
+    </div>` : `<p class="note" style="margin:0">${esc(points.length ? "Charts appear once there are readings from at least two different weeks." : empty)}</p>`;
   return `<section class="progress"><h2 class="section-title">Overall progress</h2>${summary}${charts}</section>`;
 }
 
@@ -691,6 +782,21 @@ async function loadDash() {
     return;
   }
   drawDash();
+  autoAnalyse();
+}
+
+// Readings a student submitted but nobody got analysed (page closed, server asleep): analyse them
+// one at a time, then refresh. Teachers never need to press "Analyse now" for these.
+let autoRunning = false;
+async function autoAnalyse() {
+  if (autoRunning) return;
+  const todo = dash.recs.filter((r) => !r.analysis && r.analysisStatus !== "error" && !analysing.has(r.id)
+    && !analyseFailed.has(r.id) && Date.now() - r.createdAt > 90_000);
+  if (!todo.length) return;
+  autoRunning = true;
+  for (const r of todo) { try { await analyse(r.id); } catch { /* shown with a retry button */ } }
+  autoRunning = false;
+  if ($("#dEyebrow")) loadDash();
 }
 
 function studentRows() {
@@ -793,7 +899,7 @@ async function drawPanel(row) {
       <audio id="player" controls preload="metadata" style="width:100%"></audio>
       <span class="note">Shaded: pauses of 1 second or more</span>
     </div>
-    ${!a ? `<div class="done-box"><p class="note" style="margin:0">${rec.analysisStatus === "error" ? "Analysis failed." : "Not analysed yet. The free server may be waking up."}</p>
+    ${!a ? `<div class="done-box"><p class="note" style="margin:0">${rec.analysisStatus === "error" ? "Analysis failed." : analysing.has(rec.id) ? "Analysing now. The free server may be waking up." : analyseFailed.has(rec.id) ? `Not analysed: ${esc(analyseFailed.get(rec.id))}` : "Not analysed yet."}</p>
         <button class="btn" id="reanalyse" style="align-self:flex-start">Analyse now</button></div>` : ""}
     ${(res.quality || []).map((q) => `<p class="error">${esc(q)}</p>`).join("")}
     ${f ? `<dl>
@@ -828,7 +934,7 @@ async function drawPanel(row) {
   loadHistory(row.student.studentId);
   $("#reanalyse")?.addEventListener("click", async (e) => {
     e.target.disabled = true; e.target.textContent = "Analysing… (up to a minute)";
-    try { await store.requestAnalysis(rec.id); await loadDash(); }
+    try { await analyse(rec.id); await loadDash(); }
     catch (err) { e.target.textContent = `Failed: ${err.message}`; e.target.disabled = false; }
   });
   $("#approve").onclick = async () => {
@@ -1051,7 +1157,7 @@ async function uploadFiles(files) {
   }
   for (const [i, id] of added.entries()) {
     note.textContent = `Analysing ${i + 1} of ${added.length}…`;
-    try { await store.requestAnalysis(id); } catch { /* shown as "Failed" with an Analyse now button */ }
+    try { await analyse(id); } catch { /* shown as "Failed" with an Analyse now button */ }
   }
   note.textContent = `Added ${ok} recording${ok === 1 ? "" : "s"}.` +
     (skipped.length ? ` Skipped ${skipped.length}: ${skipped.join(", ")}. Name files like DGI-2026-0147_1.mp3, using IDs from class ${dash.className}.` : "");
